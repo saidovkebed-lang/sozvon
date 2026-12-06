@@ -72,6 +72,8 @@ test.describe('v11: трансляции через SFU', () => {
     await startScreenShare(pa, '720p30');
     await expect.poll(async () => (await sfuInfo(pa)).producing, { timeout: 15000 }).toBe(true);
     // H.264, если браузер умеет его кодировать, иначе VP8
+    // (producing = «трансляция запускается» — ставится до согласования кодека, поэтому кодек ждём отдельно)
+    await expect.poll(async () => (await sfuInfo(pa)).codec, { timeout: 15000, message: 'кодек трансляции согласован' }).not.toBeNull();
     const codec = (await sfuInfo(pa)).codec;
     const h264 = await pa.evaluate(() => (RTCRtpSender.getCapabilities('video')?.codecs || []).some((c) => /h264/i.test(c.mimeType)));
     expect(codec).toBe(h264 ? 'video/H264' : 'video/VP8');
