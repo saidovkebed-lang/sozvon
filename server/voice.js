@@ -94,6 +94,7 @@ export function createVoice(io, { getBotSocket, emitToViewers, onLeave = () => {
       socketId: socket.id, userId: user.id, ...userFields(user), isBot: false,
       muted: false, deafened: false, streaming: false, camera: false,
       serverMute: !!serverMute, serverDeafen: !!serverDeafen,
+      remotePlay: false, playing: null, // «Remote Play» (server/remote-play.js): поддержка у стримера; чьей игрой управляет
     };
     const peers = members(channel.id);
     room.set(socket.id, member);
@@ -110,7 +111,7 @@ export function createVoice(io, { getBotSocket, emitToViewers, onLeave = () => {
     const m = channelId && rooms.get(channelId)?.get(socket.id);
     if (!m) return;
     let changed = false;
-    for (const key of ['muted', 'deafened', 'streaming', 'camera']) {
+    for (const key of ['muted', 'deafened', 'streaming', 'camera', 'remotePlay']) {
       if (typeof patch?.[key] !== 'boolean' || m[key] === patch[key]) continue;
       if ((key === 'streaming' || key === 'camera') && patch[key] && !allowStream) continue;
       m[key] = patch[key]; changed = true;
@@ -128,6 +129,22 @@ export function createVoice(io, { getBotSocket, emitToViewers, onLeave = () => {
     if (typeof serverDeafen === 'boolean' && m.serverDeafen !== serverDeafen) { m.serverDeafen = serverDeafen; changed = true; }
     if (changed) broadcastMembers(channelId);
     return changed;
+  }
+
+  /** «Remote Play»: чьей игрой управляет участник ({host, mode, slot} | null) — подпись на плитке у всех */
+  function setPlaying(socketId, playing) {
+    const channelId = socketChannel.get(socketId);
+    const m = channelId && rooms.get(channelId)?.get(socketId);
+    if (!m) return;
+    m.playing = playing ? { host: playing.host, mode: playing.mode, slot: playing.slot } : null;
+    broadcastMembers(channelId);
+  }
+
+  /** Копия карточки участника по socketId (null — не в голосовом канале) */
+  function member(socketId) {
+    const channelId = socketChannel.get(socketId);
+    const m = channelId && rooms.get(channelId)?.get(socketId);
+    return m ? { ...m } : null;
   }
 
   /** Все люди в голосовых каналах: [{socketId, channelId, member}]. */
@@ -166,6 +183,7 @@ export function createVoice(io, { getBotSocket, emitToViewers, onLeave = () => {
     const member = {
       socketId: id, userId: botUser.id, ...userFields(botUser), isBot: true,
       muted: false, deafened: false, streaming: false, camera: false, serverMute: false, serverDeafen: false,
+      remotePlay: false, playing: null,
     };
     room.set(id, member);
     io.to(voiceRoom(channel.id)).emit('voice:peer-joined', { peer: { ...member } });
@@ -245,7 +263,7 @@ export function createVoice(io, { getBotSocket, emitToViewers, onLeave = () => {
     updateUser,
     members, humans, broadcastMembers, musicFor, snapshotFor, userVoiceChannel, botChannelOnServer,
     join, leave: (socket) => removeSocket(socket.id), removeSocket, updateState, speaking, signal,
-    botJoin, botLeave, setMusicState, botGone, clearChannel, kickUserFromServer, setModeration, allHumans,
+    botJoin, botLeave, setMusicState, botGone, clearChannel, kickUserFromServer, setModeration, allHumans, setPlaying, member,
     channelOf: (socketId) => socketChannel.get(socketId) || null,
   };
 }
