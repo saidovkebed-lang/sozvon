@@ -80,8 +80,9 @@ function hookBridge() {
     b.onState?.((st) => {
       if (!st) return;
       if (host.info) host.info = { ...host.info, gamepad: !!st.gamepad, reason: st.reason || null };
-      if (st.active === false && host.active) {
-        // помощник ввода остановился сам (сбой/закрыт) — гости больше ничего не нажимают
+      // 'restarting' — помощник упал и приложение сейчас же поднимет его снова (нажатое отпустит само): гостей не трогаем
+      if (st.active === false && host.active && st.reason !== 'restarting') {
+        // помощник ввода остановился насовсем (сбой/закрыт) — гости больше ничего не нажимают
         host.active = false;
         if (host.guests.size) {
           revokeAll('bridge');

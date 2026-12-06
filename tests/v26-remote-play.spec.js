@@ -175,6 +175,13 @@ test.describe('v26: Remote Play', () => {
     await expect.poll(() => lastOf(pa, 'unplug'), { timeout: 5000 }).toEqual({ t: 'unplug', slot: 0 });
     await expect(badge.locator('.rp-guest__pad-hint')).toBeVisible();
 
+    // помощник ввода упал и приложение поднимает его снова ('restarting') — гости остаются
+    await pa.evaluate(() => window.__rpFake.fire.state({ active: false, gamepad: false, reason: 'restarting' }));
+    await pa.waitForTimeout(300);
+    await expect(panel).toBeVisible();
+    await expect(badge).toBeVisible();
+    await pa.evaluate(() => window.__rpFake.fire.state({ active: true, gamepad: true }));
+
     // горячая клавиша стримера (onPanic) → все отключены
     await pb.evaluate(() => window.__setPad({ 1: 1 }));
     await expect.poll(async () => (await lastOf(pa, 'gp'))?.b, { timeout: 5000 }).toBe(XUSB.B);
