@@ -13,7 +13,8 @@ const { buildCodeMap, parseCombo, comboToAccelerator, codeToVks } = require('./k
 const { createKeyWatch } = require('./key-watch');
 const { createMediaWatch } = require('./media-watch');
 const { createUpdater } = require('./updater');
-const { createNativeCapture } = require('./native-capture');
+const { createNativeCapture, sourceTargetArgs } = require('./native-capture');
+const { createRemoteInput } = require('./remote-input');
 
 const APP_ID = 'io.sslip.sozvon.desktop';
 const DISPLAY_NAME = 'Astra';
@@ -51,7 +52,8 @@ if (config.startHiddenOnce) { startHidden = true; delete config.startHiddenOnce;
 // Демонстрация на Windows по умолчанию — штатный захват Chromium (Windows Graphics Capture от Microsoft).
 // Свой захват (native-capture.js, DXGI Desktop Duplication) — по галочке в трее: рисует курсор в играх
 // со своим курсором (Noita и др.), где захват Windows его прячет. Старый ключ legacyCapture больше не читается.
-const nativeCapture = createNativeCapture({ log: (m) => console.log(m) });
+// onSource: свой захват запущен — его монитор/окно становится целью мыши Remote Play
+const nativeCapture = createNativeCapture({ log: (m) => console.log(m), onSource: (args) => remoteInput.setTarget(args) });
 const nativeCaptureOn = () => !!config.ownCapture && nativeCapture.isAvailable();
 // Страница читает кадры своего захвата с http://127.0.0.1 — проверки «доступа к локальной сети» Chromium
 // это запрещают (окно открывает только наш сервер, остальные ссылки — в системном браузере)
@@ -199,6 +201,8 @@ async function handleDisplayMedia(request, callback) {
       src = sources.find((s) => s.id.startsWith('screen:') && s.display_id === primary) || sources.find((s) => s.id.startsWith('screen:'));
     }
     if (!src) return callback({});
+    // Цель мыши Remote Play — транслируемый экран/окно («только звук» — картинку снимает свой захват, цель задаёт он)
+    if (!sel?.audioOnly) { try { remoteInput.setTarget(sourceTargetArgs(src)); } catch (e) { console.warn('[remote-input] цель:', e?.message || e); } }
     const res = { video: src };
     // Системный звук: loopback поддерживается Chromium только на Windows (и macOS 13+ — здесь не собираем)
     if (request.audioRequested && (sel ? sel.audio : true) && IS_WIN) res.audio = 'loopback';
@@ -246,6 +250,52 @@ const mediaWatch = createMediaWatch({
   log: (m) => console.log(m),
 });
 const mediaWatchAvailable = () => (IS_WIN || !!process.env.SOZVON_CAPTURE_FAKE) && !mediaWatchFailed && !!require('./native-capture').helperCommand();
+
+// Remote Play (Windows): гости из голосового канала управляют игрой — помощник --input (SendInput, геймпады ViGEmBus).
+// Кому можно, решает страница; здесь — повторная строгая проверка сообщений (remote-input.js), горячая клавиша
+// экстренного отключения и пункт трея. Нажатия не доходят до окон самой Astra (--protect-pid).
+const remoteInputAvailable = () => (IS_WIN || !!process.env.SOZVON_CAPTURE_FAKE) && !!require('./native-capture').helperCommand();
+const PANIC_KEYS = [['Control+Alt+Backspace', 'Ctrl+Alt+Backspace'], ['Control+Shift+F12', 'Ctrl+Shift+F12']];
+let panicAccel = null;
+let panicLabel = '';
+const remoteInput = createRemoteInput({
+  helperCommand: () => require('./native-capture').helperCommand(),
+  protectPid: process.pid,
+  onState: (st) => {
+    if (!remoteInput.wanted) releasePanicKey();
+    sendToPage('desktop:remote-input-state', st);
+    updateTray();
+  },
+  log: (m) => console.log(m),
+});
+function registerPanicKey() {
+  if (panicAccel) return panicLabel;
+  for (const [acc, label] of PANIC_KEYS) {
+    try {
+      if (globalShortcut.register(acc, remotePanic)) { panicAccel = acc; panicLabel = label; return label; }
+      console.warn(`[remote-input] сочетание ${label} занято другой программой`);
+    } catch (e) { console.warn('[remote-input]', acc, e?.message || e); }
+  }
+  panicLabel = '';
+  return '';
+}
+function releasePanicKey() {
+  if (!panicAccel) return;
+  try { globalShortcut.unregister(panicAccel); } catch { /* ignore */ }
+  panicAccel = null;
+}
+/** Экстренное отключение (горячая клавиша, трей): отпустить всё нажатое, закрыть помощник, сообщить странице */
+function remotePanic() {
+  if (!remoteInput.wanted) return;
+  console.log('[remote-input] экстренное отключение');
+  remoteInput.stop();
+  releasePanicKey();
+  sendToPage('desktop:remote-input-panic');
+}
+function stopRemoteInput() {
+  if (remoteInput.wanted) remoteInput.stop();
+  releasePanicKey();
+}
 
 function loadHook() {
   if (hook !== null) return hook;
@@ -398,7 +448,7 @@ function createMainWindow() {
       }
     }
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => { mainWindow = null; stopRemoteInput(); });
 
   // Навигация: остаёмся на своём сервере, всё прочее — в системном браузере
   wc.on('will-navigate', (e, url) => {
@@ -423,12 +473,14 @@ function createMainWindow() {
     if (!d?.isMainFrame || d.isSameDocument) return;
     nativeCapture.stopAll();
     mediaWatch.stop(); // новая страница сама попросит снова (setMediaWatch)
+    stopRemoteInput(); // Remote Play принадлежит странице: перезагрузка/уход — отпустить всё и закрыть помощник
     // страница перезагружается — из голоса она вышла: вернуть экономию в фоне и снять хук рации
     if (voiceState.inVoice) { voiceState = { ...voiceState, inVoice: false }; applyHotkeys(); applyBackgroundMode(); }
   });
   wc.on('render-process-gone', (_e, d) => {
     nativeCapture.stopAll();
     mediaWatch.stop();
+    stopRemoteInput();
     console.error('[renderer gone]', d.reason);
     if (d.reason !== 'clean-exit') setTimeout(() => loadServer(), 1000);
   });
@@ -638,8 +690,13 @@ function updateTray() {
   try {
     tray.setImage(trayImage());
     const status = voiceState.inVoice ? (voiceState.deafened ? ' — звук выключен' : voiceState.muted ? ' — микрофон выключен' : ' — в голосовом') : '';
-    tray.setToolTip(`${DISPLAY_NAME}${status}${badgeCount ? ` · непрочитанных: ${badgeCount}` : ''}`);
+    const remote = remoteInput.wanted ? ' · гости управляют игрой' : '';
+    tray.setToolTip(`${DISPLAY_NAME}${status}${remote}${badgeCount ? ` · непрочитанных: ${badgeCount}` : ''}`);
     tray.setContextMenu(Menu.buildFromTemplate([
+      ...(remoteInput.wanted ? [
+        { label: `Гости управляют — отключить${panicAccel ? ` (${panicLabel})` : ''}`, click: () => remotePanic() },
+        { type: 'separator' },
+      ] : []),
       { label: 'Показать Astra', click: () => showMain() },
       { type: 'separator' },
       { label: 'Выключить микрофон', type: 'checkbox', checked: !!voiceState.muted, click: () => { sendToPage('desktop:toggle-mute'); setTimeout(updateTray, 300); } },
@@ -864,7 +921,10 @@ function fromAppWindow(e) {
 
 function setupIpc() {
   ipcMain.on('desktop:info', (e) => {
-    e.returnValue = { version: app.getVersion(), platform: process.platform, serverOrigin: serverOrigin(), nativeCapture: nativeCaptureOn(), mediaWatch: mediaWatchAvailable() };
+    e.returnValue = {
+      version: app.getVersion(), platform: process.platform, serverOrigin: serverOrigin(), nativeCapture: nativeCaptureOn(),
+      mediaWatch: mediaWatchAvailable(), remoteInput: remoteInputAvailable(),
+    };
   });
   ipcMain.on('desktop:settings', (e, s) => {
     if (!fromPage(e) || !s || typeof s !== 'object') return;
@@ -924,6 +984,24 @@ function setupIpc() {
     return true;
   });
   ipcMain.on('desktop:open-server-settings', (e) => { if (fromPage(e) || fromAppWindow(e)) openSetup(); });
+  // Remote Play: страница решила, что гость может управлять, — запустить помощник ввода
+  ipcMain.handle('desktop:remote-input-start', async (e) => {
+    const fail = (reason) => ({ ok: false, gamepad: false, reason, panicKey: '' });
+    if (!fromPage(e)) return fail('forbidden');
+    if (!remoteInputAvailable()) return fail('unavailable');
+    if (!(await remoteInput.start())) {
+      const reason = remoteInput.state.reason || 'error';
+      stopRemoteInput();
+      return fail(reason);
+    }
+    const panicKey = registerPanicKey();
+    updateTray();
+    const st = remoteInput.state;
+    return { ok: true, gamepad: st.gamepad, ...(st.reason ? { reason: st.reason } : {}), panicKey };
+  });
+  // пачка сообщений {t:'k'|'mm'|'mr'|'mb'|'mw'|'gp'|'unplug'|'reset', …}: проверка и строки помощнику — remote-input.js
+  ipcMain.on('desktop:remote-input', (e, batch) => { if (fromPage(e) && Array.isArray(batch)) remoteInput.send(batch); });
+  ipcMain.on('desktop:remote-input-stop', (e) => { if (fromPage(e)) stopRemoteInput(); });
 
   // Окно «Сервер…»
   ipcMain.handle('setup:state', (e) => {
@@ -977,6 +1055,7 @@ app.on('will-quit', () => {
   try { if (hook && hook.running) hook.mod.uIOhook.stop(); } catch { /* ignore */ }
   keyWatch.stop();
   mediaWatch.stop();
+  stopRemoteInput();
 });
 
 // Smoke-тест (SOZVON_SMOKE=1): после загрузки страницы печатаем в stdout, что выдал бы обработчик демонстрации экрана

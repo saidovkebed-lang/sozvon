@@ -18,6 +18,7 @@ function subscribe(channel, map) {
   };
 }
 
+const REMOTE_INPUT_FIELDS = ['t', 'code', 'd', 'x', 'y', 'dx', 'dy', 'b', 'slot', 'lt', 'rt', 'lx', 'ly', 'rx', 'ry'];
 const send = (ch, payload) => { try { ipcRenderer.send(ch, payload); } catch { /* ignore */ } };
 const invoke = async (ch, payload, fallback) => {
   try { return await ipcRenderer.invoke(ch, payload); } catch (err) { console.warn('[sozvonDesktop]', ch, err?.message || err); return fallback; }
@@ -72,6 +73,31 @@ if (allowed) {
       durationMs: Number(s?.durationMs) || 0, positionMs: Number(s?.positionMs) || 0, updatedAt: Number(s?.updatedAt) || 0,
       playing: s?.playing === true, current: s?.current === true,
     }))]),
+    // Remote Play (Windows): гости управляют игрой стримера. Кому можно — решает страница; главный процесс проверяет
+    // каждое сообщение ещё раз и сам строит команды помощника (desktop/src/remote-input.js)
+    remoteInput: Object.freeze({
+      supported: !!info.remoteInput,
+      start: () => invoke('desktop:remote-input-start', {}, { ok: false, gamepad: false, reason: 'ipc', panicKey: '' }),
+      send: (batch) => {
+        if (!Array.isArray(batch) || !batch.length) return;
+        // только известные поля и только примитивы (остальное главный процесс всё равно отбросит)
+        send('desktop:remote-input', batch.slice(0, 200).map((m) => {
+          if (!m || typeof m !== 'object') return null;
+          const out = {};
+          for (const k of REMOTE_INPUT_FIELDS) {
+            const v = m[k];
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = typeof v === 'string' ? v.slice(0, 64) : v;
+          }
+          return out;
+        }));
+      },
+      stop: () => send('desktop:remote-input-stop'),
+      onPanic: subscribe('desktop:remote-input-panic', () => []),
+      onState: subscribe('desktop:remote-input-state', ([s]) => [{
+        active: s?.active === true, gamepad: s?.gamepad === true, ...(s?.reason ? { reason: String(s.reason) } : {}),
+      }]),
+      vigemUrl: 'https://github.com/nefarius/ViGEmBus/releases/latest',
+    }),
   }));
 }
 

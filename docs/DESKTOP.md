@@ -136,6 +136,25 @@ Spotify, Яндекс Музыка, VK Музыка, Apple Music / iTunes, AIMP,
   пока вы в сети, и пропадают через 10 минут без обновлений. Обложку сервер находит сам (Deezer/iTunes, как у бота).
 - Работает на Windows 10 (1809+) и 11, только в приложении для ПК (в браузере Windows такие данные не отдаёт).
 
+## Remote Play — друзья играют в вашу игру (Windows)
+
+Как Steam Remote Play Together: вы показываете экран или окно игры в голосовом канале и разрешаете гостю
+управлять. Его клавиатура, мышь и геймпад работают у вас, как будто он сидит за вашим компьютером.
+
+- Курсор гостя ходит в пределах экрана или окна, которые вы показываете. Нажатия клавиш получает активное окно,
+  поэтому держите игру на переднем плане. В играх, которые захватывают мышь (шутеры), мышь гостя двигает камеру.
+- **Геймпад.** Каждому гостю достаётся свой виртуальный геймпад Xbox 360 (до четырёх). Нужен бесплатный драйвер
+  [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/latest) (на нём работают DS4Windows и Parsec). Без него
+  клавиатура и мышь работают, а геймпада нет.
+- **Отключить сразу всё:** `Ctrl+Alt+Backspace` (если сочетание занято другой программой, то `Ctrl+Shift+F12`)
+  или трей → «Гости управляют — отключить». Всё, что гость держал нажатым, отпускается.
+- Само окно Astra гостю недоступно: пока оно на переднем плане или под курсором, нажатия гостя до него не доходят.
+  Клавиша Win, меню и медиаклавиши гостю тоже недоступны.
+- Управление выключается при перезагрузке страницы, закрытии и выходе из Astra.
+
+> Игра, запущенная **от имени администратора**, не принимает нажатия от обычных программ (ограничение Windows).
+> Запустите Astra тоже от имени администратора.
+
 ## Обновление
 
 Приложение само раз в несколько часов спрашивает у сервера, не вышла ли новая версия. Если вышла,
@@ -258,6 +277,13 @@ xvfb-run -a node scripts/smoke.mjs dist/linux-unpacked/sozvon --server=http://lo
 | `mediaWatch: boolean` | есть слежение «что играет» (Windows + `sozvon-capture.exe`) |
 | `setMediaWatch(on)` | запустить/остановить помощник `sozvon-capture.exe --media` (упал — перезапуск с паузой 1…60 с; «медиасессии недоступны» трижды подряд — остановка) |
 | `onMedia(cb(sessions)) → off()` | медиасессии Windows при каждом изменении (и раз в 5 с, пока играет): `[{app, title, artist, album, albumArtist, durationMs, positionMs, updatedAt, playing, current}]`; что показывать — решает страница (`public/js/media-sources.js`, `public/js/now-playing.js`) |
+| `remoteInput.supported: boolean` | Remote Play доступен (Windows и `sozvon-capture.exe`) |
+| `remoteInput.start() → Promise<{ok, gamepad, reason?, panicKey}>` | запустить помощник `sozvon-capture.exe --input`; `gamepad:false, reason:'no-vigem'` — нет драйвера ViGEmBus (клавиатура и мышь работают), `reason:'error'` — драйвер есть, но не открылся; `panicKey` — сочетание отключения (`'Ctrl+Alt+Backspace'`, запасное `'Ctrl+Shift+F12'`, `''` — оба заняты); `ok:false, reason:'unavailable'` — не Windows или нет помощника |
+| `remoteInput.send(batch)` | пачка сообщений (≤ 200; страница шлёт ≤ ~120 пачек/с): `{t:'k', code:KeyboardEvent.code, d}`, `{t:'mm', x:0..1, y:0..1}` (позиция в транслируемом источнике), `{t:'mr', dx, dy}` (±2000), `{t:'mb', b:0..4, d}` (как в DOM), `{t:'mw', dx, dy}` (пиксели DOM), `{t:'gp', slot:0..3, b:маска XUSB, lt, rt:0..255, lx, ly, rx, ry:-32768..32767}`, `{t:'unplug', slot}`, `{t:'reset'}`. Главный процесс проверяет каждое сообщение и сам строит команды помощника; неверное молча отбрасывается. Когда гость уходит или теряет связь, страница шлёт его отпускания или `{t:'reset'}` |
+| `remoteInput.stop()` | `reset` и завершение помощника (то же — при перезагрузке страницы, падении её процесса и выходе) |
+| `remoteInput.onPanic(cb) → off()` | стример нажал горячую клавишу или пункт трея: помощник уже остановлен |
+| `remoteInput.onState(cb({active, gamepad, reason?})) → off()` | `active:false, reason:'restarting'` — помощник упал и перезапускается (удержанное отпускается заново); `'failed'` — упал 5 раз подряд; `'pad-fail'` — виртуальный геймпад не подключился |
+| `remoteInput.vigemUrl` | ссылка на драйвер ViGEmBus для подсказки (открывается в системном браузере, как любая внешняя ссылка) |
 
 Приложение добавляет к User-Agent строку `SozvonDesktop/<версия>`.
 
@@ -275,6 +301,27 @@ xvfb-run -a node scripts/smoke.mjs dist/linux-unpacked/sozvon --server=http://lo
 `--media` со своей медиасессией из PowerShell — проверка кириллицы и экранирования). Тесты на Linux —
 `tests/v22-now-playing.spec.js` (подделка помощника `tests/fixtures/fake-capture.cjs --media`,
 `SOZVON_CAPTURE_FAKE_MEDIA=<файл JSON>|demo|unavailable`).
+
+### Remote Play: протокол и проверка
+
+Страница никогда не передаёт помощнику строки: `desktop/src/remote-input.js` (`toLine`) проверяет поля сообщения
+и строит команду сам. `sozvon-capture.exe --input [--monitor X,Y,W,H | --hwnd N] --protect-pid <PID Astra>` печатает
+`READY gamepad=1` или `READY gamepad=0 reason=no-vigem|error` и читает строки `k VK d|u` (SendInput скан-кодом),
+`m X Y` (0..65535 внутри цели), `r DX DY`, `b BTN d|u`, `w V H`, `p SLOT BUTTONS LT RT LX LY RX RY`, `unplug SLOT`,
+`target monitor …|hwnd N`, `reset`. Цель мыши — то, что сейчас транслируется: источник из обработчика демонстрации
+или своего захвата. Конец stdin означает `reset`, отключение геймпадов и выход. Геймпады — IOCTL драйвера ViGEmBus
+напрямую (по образцу ViGEmClient, MIT), без DLL. Полный протокол — в начале `desktop/native/capture/capture.cpp`.
+
+Проверка: `tests/v26-remote-input.spec.js` (Electron под Xvfb, подделка `tests/fixtures/fake-capture.cjs --input`
+пишет полученные строки в `SOZVON_FAKE_INPUT_LOG`; `SOZVON_CAPTURE_FAKE_GAMEPAD=0` — «нет драйвера»,
+`SOZVON_CAPTURE_FAKE_INPUT=crash` — падение). На Windows — `desktop/scripts/capture-smoke.cjs` в workflow
+`native-check`: курсор после `m` (`pos` = GetCursorPos), клавиши через Raw Input второго помощника, кнопки и колесо —
+в своё окно смока (WinForms поверх всех; колесо — по низкоуровневому хуку мыши), защита окна `--protect-pid`.
+Клавиши и кнопки смок шлёт только в своё окно: нажатие средней кнопкой по вкладке терминала раннера закрывает её,
+и раннер завершается. Отдельная задача `gamepad` ставит ViGEmBus и проверяет по шагам: шину и версию, подключение
+геймпада, а состояние в XInput — если в системе есть драйвер Xbox 360 (`xusb22.sys`). На Windows Server (раннер
+GitHub) его нет: устройство `USB\VID_045E&PID_028E` создаётся, но не стартует (WAIT_DEVICE_READY → ошибка 483), и
+проверяется честный отказ `pad 0 fail` без зависания. На обычной Windows 10/11 драйвер встроен.
 
 ### Рация и игры с античитом
 

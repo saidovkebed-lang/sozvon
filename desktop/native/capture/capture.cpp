@@ -32,6 +32,26 @@
 //           (и не реже раза в 5 с, пока что-то играет): {"t":"media","sessions":[{"app":AUMID,"title","artist",
 //           "album","albumArtist","durationMs","positionMs","updatedAt" (unix мс: позиция — на этот момент; 0 — нет),
 //           "playing","current"}]}. Код выхода 4 — медиасессии недоступны.
+// Ввод:     sozvon-capture.exe --input [--monitor X,Y,W,H | --hwnd N] [--protect-pid PID] — Remote Play: гость управляет
+//           игрой стримера. Цель абсолютной мыши — физические пиксели виртуального рабочего стола (по умолчанию основной
+//           монитор; у --hwnd прямоугольник окна берётся на лету). Строки строит главный процесс (desktop/src/remote-input.js),
+//           страница сырых строк сюда не передаёт. Нажатия клавиш, кнопок и колесо НЕ доходят до окон процесса PID
+//           (--protect-pid: само приложение Astra — иначе гость писал бы сообщения и менял настройки от имени стримера).
+//           stdout: "READY gamepad=1" | "READY gamepad=0 reason=no-vigem|error"; "pad SLOT ok|fail" — подключение
+//           виртуального геймпада; "pos X Y" — ответ на "pos".
+//           stdin (строки):
+//             "k VK d|u"      клавиша: SendInput скан-кодом (MAPVK_VK_TO_VSC_EX, EXTENDEDKEY для расширенных) — игры
+//                             часто читают скан-коды; 256+VK_RETURN — Enter цифрового блока; Win/меню/медиа — игнор
+//             "m X Y"         абсолютная позиция, X,Y 0..65535 внутри цели (ABSOLUTE|VIRTUALDESK)
+//             "r DX DY"       относительное движение (игры с захватом мыши), ±2000
+//             "b BTN d|u"     кнопка мыши как в DOM: 0 левая, 1 средняя, 2 правая, 3 назад (XBUTTON1), 4 вперёд (XBUTTON2)
+//             "w V H"         колесо в единицах Windows (120 — щелчок; V>0 — вверх, H>0 — вправо)
+//             "p SLOT BUTTONS LT RT LX LY RX RY"  геймпад Xbox 360 (SLOT 0..3 — свой на каждого гостя, подключается
+//                             при первом "p" слота): BUTTONS — маска XUSB, LT/RT 0..255, стики -32768..32767
+//             "unplug SLOT"; "target monitor X,Y,W,H" | "target hwnd N" — сменить цель;
+//             "reset"         отпустить всё нажатое помощником (клавиши, кнопки), геймпады — в нейтраль; "pos" — где курсор
+//           Конец stdin — reset, геймпады отключаются, выход 0 (помощник помнит нажатое — «залипших» клавиш не остаётся).
+//           Геймпады — драйвер ViGEmBus (github.com/nefarius/ViGEmBus); нет драйвера — клавиатура и мышь работают.
 // stdin:    строки "pause" / "resume"; конец stdin — выход.
 // stderr:   журнал. Коды выхода: 0 — штатно, 2 — аргументы, 3 — окно закрыто, 4 — захват недоступен.
 
@@ -44,6 +64,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winioctl.h>
+#include <setupapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dwmapi.h>
@@ -82,6 +104,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "mmdevapi.lib")
 #pragma comment(lib, "windowsapp.lib")
+#pragma comment(lib, "setupapi.lib")
 #endif
 
 // ---------------------------------------------------------------- утилиты
@@ -545,6 +568,8 @@ struct Gdi {
 struct Args {
   bool keys = false;   // режим «клавиши рации» (Raw Input)
   bool media = false;  // режим «что играет» (системные медиасессии)
+  bool input = false;  // режим Remote Play (ввод гостей)
+  DWORD protectPid = 0;  // --input: нажатия не доходят до окон этого процесса (сама Astra)
   DWORD audioPid = 0;  // режим «звук без процесса»
   bool hasMonitor = false;
   RECT monitor = {};
@@ -571,6 +596,8 @@ static bool parseArgs(int argc, char** argv, Args& a) {
     else if (!strcmp(k, "--no-cursor")) a.cursor = false;
     else if (!strcmp(k, "--keys")) a.keys = true;
     else if (!strcmp(k, "--media")) a.media = true;
+    else if (!strcmp(k, "--input")) a.input = true;
+    else if (!strcmp(k, "--protect-pid") && v) { a.protectPid = (DWORD)strtoul(v, nullptr, 10); i++; }
     else if (!strcmp(k, "--watch") && v) { setWatch(v); i++; }
     else if (!strcmp(k, "--audio-exclude-pid") && v) { a.audioPid = (DWORD)strtoul(v, nullptr, 10); i++; }
     else if (!strcmp(k, "--listen")) a.listen = true;
@@ -582,7 +609,7 @@ static bool parseArgs(int argc, char** argv, Args& a) {
   a.maxH = std::min(std::max(a.maxH, 90), 2160);
   a.fps = std::min(std::max(a.fps, 1), 60);
   if (a.listen && (a.token.size() < 16 || a.origin.empty() || a.origin.find_first_of("\r\n") != std::string::npos)) return false;
-  return a.hasMonitor || a.hwnd || a.audioPid || a.keys || a.media;
+  return a.hasMonitor || a.hwnd || a.audioPid || a.keys || a.media || a.input;
 }
 
 // ---------------------------------------------------------------- клавиши рации (Raw Input)
@@ -1004,16 +1031,420 @@ static RECT monitorRect(HMONITOR m) {
   return mi.rcMonitor;
 }
 
+// ---------------------------------------------------------------- Remote Play: ввод гостей (--input)
+// Гость из голосового канала управляет игрой стримера (как Steam Remote Play Together). Кто и что может — решают
+// страница и главный процесс (desktop/src/remote-input.js сам строит строки); здесь — только исполнение.
+// Геймпады Xbox 360 — драйвер ViGEmBus (на нём DS4Windows, Parsec): минимальная реализация его IOCTL по образцу
+// ViGEmClient (MIT, © Nefarius Software Solutions e.U., github.com/nefarius/ViGEmClient: include/ViGEm/km/BusShared.h,
+// include/ViGEm/Common.h, src/ViGEmClient.cpp). Своих DLL не нужно; нет драйвера — клавиатура и мышь работают.
+static const GUID kVigemBusInterface = { 0x96E42B22, 0xF5E9, 0x42F8, { 0xB0, 0x43, 0xED, 0x0F, 0x93, 0x2F, 0x01, 0x4F } };
+#define VIGEM_W_IOCTL(i) CTL_CODE(FILE_DEVICE_BUS_EXTENDER, 0x801 + (i), METHOD_BUFFERED, FILE_WRITE_DATA)
+static const DWORD kVigemPlugin = VIGEM_W_IOCTL(0x000), kVigemUnplug = VIGEM_W_IOCTL(0x001),
+                   kVigemCheckVersion = VIGEM_W_IOCTL(0x002), kVigemWaitReady = VIGEM_W_IOCTL(0x003),
+                   kVigemXusbSubmit = VIGEM_W_IOCTL(0x201);
+struct VigemPlugin { ULONG Size, SerialNo, TargetType; USHORT VendorId, ProductId; };  // TargetType 0 — Xbox360Wired
+struct VigemSerial { ULONG Size, Value; };  // UNPLUG_TARGET / WAIT_DEVICE_READY (SerialNo), CHECK_VERSION (Version)
+struct XusbReport { USHORT wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY; };
+struct XusbSubmit { ULONG Size, SerialNo; XusbReport Report; };
+static_assert(sizeof(VigemPlugin) == 16 && sizeof(XusbReport) == 12 && sizeof(XusbSubmit) == 20, "ViGEmBus ABI");
+
+struct Vigem {
+  HANDLE bus = INVALID_HANDLE_VALUE;
+  bool stuck = false;  // драйвер не завершил запрос даже после отмены — геймпады больше не трогаем
+  struct Pad { ULONG serial = 0; XusbReport last = {}; bool sent = false; uint64_t failedAt = 0; } pads[4];
+
+  // DeviceIoControl с ожиданием (шина открыта с FILE_FLAG_OVERLAPPED, как в ViGEmClient); false — GetLastError().
+  // Никогда не ждёт бесконечно: не уложился — отмена; не отменился за 2 с — OVERLAPPED остаётся драйверу (утечка
+  // вместо порчи памяти), шина помечается «зависшей». Вход METHOD_BUFFERED копируется в ядро сразу.
+  bool call(DWORD code, void* in, DWORD size, DWORD timeoutMs) {
+    if (stuck || bus == INVALID_HANDLE_VALUE) { SetLastError(ERROR_NOT_READY); return false; }
+    auto* ov = new OVERLAPPED{};
+    ov->hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov->hEvent) { delete ov; return false; }
+    DWORD n = 0, err = 0;
+    bool ok = DeviceIoControl(bus, code, in, size, nullptr, 0, &n, ov) != FALSE;
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+      if (WaitForSingleObject(ov->hEvent, timeoutMs) != WAIT_OBJECT_0) {
+        CancelIoEx(bus, ov);
+        if (WaitForSingleObject(ov->hEvent, 2000) != WAIT_OBJECT_0) {
+          stuck = true;
+          logf("ViGEmBus: запрос 0x%08lx не завершился и не отменился — геймпады отключены", (unsigned long)code);
+          SetLastError(WAIT_TIMEOUT);
+          return false;
+        }
+        GetOverlappedResult(bus, ov, &n, FALSE);
+        err = WAIT_TIMEOUT;
+      } else {
+        ok = GetOverlappedResult(bus, ov, &n, FALSE) != FALSE;
+        if (!ok) err = GetLastError();
+      }
+    } else if (!ok) {
+      err = GetLastError();
+    }
+    CloseHandle(ov->hEvent);
+    delete ov;
+    SetLastError(err);
+    return ok;
+  }
+
+  // 1 — шина открыта; 0 — драйвер не установлен; -1 — есть, но не открылась или другая версия
+  int open() {
+    HDEVINFO set = SetupDiGetClassDevsW(&kVigemBusInterface, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return 0;
+    int rc = 0;
+    SP_DEVICE_INTERFACE_DATA ifd = {};
+    ifd.cbSize = sizeof ifd;
+    for (DWORD i = 0; rc != 1 && SetupDiEnumDeviceInterfaces(set, nullptr, &kVigemBusInterface, i, &ifd); i++) {
+      rc = -1;
+      DWORD need = 0;
+      SetupDiGetDeviceInterfaceDetailW(set, &ifd, nullptr, 0, &need, nullptr);
+      if (need < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) continue;
+      std::vector<uint8_t> buf(need);
+      auto* det = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(buf.data());
+      det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+      if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, need, nullptr, nullptr)) continue;
+      HANDLE h = CreateFileW(det->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OVERLAPPED, nullptr);
+      if (h == INVALID_HANDLE_VALUE) { logf("ViGEmBus: шина не открылась (%lu)", GetLastError()); continue; }
+      bus = h;
+      VigemSerial ver = { sizeof(VigemSerial), 0x0001 /* VIGEM_COMMON_VERSION */ };
+      if (call(kVigemCheckVersion, &ver, sizeof ver, 3000)) { rc = 1; break; }
+      logf("ViGEmBus: другая версия драйвера (%lu)", GetLastError());
+      CloseHandle(h);
+      bus = INVALID_HANDLE_VALUE;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return rc;
+  }
+
+  // Подключить Xbox 360 (VID 045E, PID 028E — как vigem_target_x360_alloc): первый свободный серийный номер шины
+  bool plug(int slot) {
+    if (bus == INVALID_HANDLE_VALUE || stuck) return false;
+    for (ULONG serial = 1; serial <= 256; serial++) {
+      VigemPlugin pl = { sizeof(VigemPlugin), serial, 0, 0x045E, 0x028E };
+      if (!call(kVigemPlugin, &pl, sizeof pl, 3000)) {
+        DWORD e = GetLastError();
+        if (e == WAIT_TIMEOUT || stuck) return false;
+        if (e != ERROR_INVALID_PARAMETER) logf("ViGEmBus: подключение с номером %lu — ошибка %lu", serial, e);
+        continue;  // номер занят (другая программа на ViGEmBus или наш же геймпад) — ERROR_INVALID_PARAMETER
+      }
+      // подключение асинхронное: ждём готовности (шина до 1.17 такого запроса не знает — ERROR_INVALID_PARAMETER)
+      VigemSerial rd = { sizeof(VigemSerial), serial };
+      if (!call(kVigemWaitReady, &rd, sizeof rd, 5000)) {
+        DWORD e = GetLastError();
+        if (e != ERROR_INVALID_PARAMETER) {
+          logf("ViGEmBus: геймпад %lu не стал готов (ошибка %lu) — отключаю", serial, e);
+          VigemSerial un = { sizeof(VigemSerial), serial };
+          call(kVigemUnplug, &un, sizeof un, 3000);
+          SetLastError(e);
+          return false;
+        }
+      }
+      pads[slot].serial = serial;
+      pads[slot].sent = false;
+      return true;
+    }
+    return false;
+  }
+
+  void submit(int slot, const XusbReport& r) {
+    Pad& p = pads[slot];
+    if (!p.serial || (p.sent && !memcmp(&p.last, &r, sizeof r))) return;
+    XusbSubmit s = { sizeof(XusbSubmit), p.serial, r };
+    if (call(kVigemXusbSubmit, &s, sizeof s, 1000)) { p.last = r; p.sent = true; }
+    else logf("ViGEmBus: геймпад %d не принял состояние (%lu)", slot, GetLastError());
+  }
+
+  void unplug(int slot) {
+    Pad& p = pads[slot];
+    if (p.serial) {
+      VigemSerial un = { sizeof(VigemSerial), p.serial };
+      if (!call(kVigemUnplug, &un, sizeof un, 3000)) logf("ViGEmBus: геймпад %d не отключился (%lu)", slot, GetLastError());
+      else logf("ввод: геймпад %d отключён", slot);
+    }
+    p = Pad();
+  }
+
+  void close() {
+    for (int i = 0; i < 4; i++) unplug(i);
+    if (bus != INVALID_HANDLE_VALUE) CloseHandle(bus);  // закрытие шины и так отключает её геймпады (на случай падения)
+    bus = INVALID_HANDLE_VALUE;
+  }
+};
+
+// Расширенные клавиши (E0): MapVirtualKey не всегда ставит префикс — без флага стрелки стали бы цифрами блока
+static bool extendedVk(int vk) {
+  switch (vk) {
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+    case VK_RCONTROL: case VK_RMENU: case VK_DIVIDE: case VK_NUMLOCK: case VK_SNAPSHOT:
+      return true;
+  }
+  return false;
+}
+
+// Системные клавиши гостю недоступны: Win, меню, сон, браузер/громкость/медиа/запуск программ
+static bool blockedVk(int vk) {
+  return vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || vk == VK_SLEEP || (vk >= VK_BROWSER_BACK && vk <= VK_LAUNCH_APP2);
+}
+
+static void sendKey(int vk, bool down) {
+  bool numEnter = vk == 256 + VK_RETURN;
+  int v = numEnter ? VK_RETURN : vk;
+  UINT sc = MapVirtualKeyW((UINT)v, MAPVK_VK_TO_VSC_EX);
+  INPUT in = {};
+  in.type = INPUT_KEYBOARD;
+  if ((sc & 0xFF) && (sc & 0xFF00) != 0xE100) {  // скан-код (E1 — Pause — только виртуальным кодом)
+    in.ki.wScan = (WORD)(sc & 0xFF);
+    in.ki.dwFlags = KEYEVENTF_SCANCODE;
+    if ((sc & 0xFF00) == 0xE000 || numEnter || extendedVk(v)) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  } else {
+    in.ki.wVk = (WORD)v;
+    if (extendedVk(v)) in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  }
+  if (!down) in.ki.dwFlags |= KEYEVENTF_KEYUP;
+  SendInput(1, &in, sizeof(INPUT));
+}
+
+static void sendButton(int b, bool down) {
+  static const DWORD kDown[5] = { MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XDOWN };
+  static const DWORD kUp[5] = { MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XUP, MOUSEEVENTF_XUP };
+  // «левая» гостя — основная кнопка: SendInput шлёт физическую, а у стримера кнопки могут быть поменяны местами
+  if ((b == 0 || b == 2) && GetSystemMetrics(SM_SWAPBUTTON)) b = 2 - b;
+  INPUT in = {};
+  in.type = INPUT_MOUSE;
+  in.mi.dwFlags = down ? kDown[b] : kUp[b];
+  if (b == 3) in.mi.mouseData = XBUTTON1;
+  if (b == 4) in.mi.mouseData = XBUTTON2;
+  SendInput(1, &in, sizeof(INPUT));
+}
+
+struct InputCtl {
+  Vigem vg;
+  bool gamepad = false;
+  DWORD protectPid = 0;
+  HWND hwnd = nullptr;   // цель — окно (прямоугольник на лету) …
+  RECT rect = {};        // … или монитор: физические пиксели виртуального рабочего стола
+  bool keyDown[512] = {};
+  bool btnDown[5] = {};
+  int skipped = 0;       // нажатия, не допущенные в окно Astra
+  bool badTarget = false;
+
+  bool ownWindow(HWND w) const {
+    if (!protectPid || !w) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetAncestor(w, GA_ROOT), &pid);
+    return pid == protectPid;
+  }
+  bool astraFocused() const { return ownWindow(GetForegroundWindow()); }
+  bool astraUnderCursor() const {
+    POINT pt;
+    return GetCursorPos(&pt) && ownWindow(WindowFromPoint(pt));
+  }
+
+  void key(int vk, bool down) {
+    if (vk <= 0 || vk >= 512 || (vk > 255 && vk != 256 + VK_RETURN) || blockedVk(vk)) return;
+    if (down && astraFocused()) { skipped++; return; }  // отпускание проходит всегда — ничего не «залипнет»
+    sendKey(vk, down);
+    keyDown[vk] = down;
+  }
+
+  void button(int b, bool down) {
+    if (b < 0 || b > 4) return;
+    if (down && astraUnderCursor()) { skipped++; return; }
+    sendButton(b, down);
+    btnDown[b] = down;
+  }
+
+  void wheel(long v, long h) {
+    if (astraUnderCursor()) { skipped++; return; }
+    INPUT in = {};
+    in.type = INPUT_MOUSE;
+    if (v) { in.mi.dwFlags = MOUSEEVENTF_WHEEL; in.mi.mouseData = (DWORD)std::clamp(v, -1200L, 1200L); SendInput(1, &in, sizeof(INPUT)); }
+    if (h) { in.mi.dwFlags = MOUSEEVENTF_HWHEEL; in.mi.mouseData = (DWORD)std::clamp(h, -1200L, 1200L); SendInput(1, &in, sizeof(INPUT)); }
+  }
+
+  bool targetRect(RECT& r) {
+    if (hwnd) {
+      if (!IsWindow(hwnd)) {
+        if (!badTarget) logf("ввод: окно-цель закрыто");
+        badTarget = true;
+        return false;
+      }
+      if (IsIconic(hwnd)) return false;
+      if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(hwnd, &r);
+    } else {
+      r = rect;
+    }
+    return r.right - r.left > 0 && r.bottom - r.top > 0;
+  }
+
+  // X,Y 0..65535 внутри цели → пиксель → нормализованные координаты всего виртуального рабочего стола
+  void moveAbs(long x, long y) {
+    RECT r;
+    if (!targetRect(r)) return;
+    long long px = r.left + ((long long)std::clamp(x, 0L, 65535L) * (r.right - r.left - 1) + 32767) / 65535;
+    long long py = r.top + ((long long)std::clamp(y, 0L, 65535L) * (r.bottom - r.top - 1) + 32767) / 65535;
+    long long vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    long long vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw < 2 || vh < 2) return;
+    INPUT in = {};
+    in.type = INPUT_MOUSE;
+    in.mi.dx = (LONG)std::clamp(((px - vx) * 65536 + vw - 1) / vw, 0LL, 65535LL);
+    in.mi.dy = (LONG)std::clamp(((py - vy) * 65536 + vh - 1) / vh, 0LL, 65535LL);
+    in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    SendInput(1, &in, sizeof(INPUT));
+  }
+
+  void moveRel(long dx, long dy) {
+    INPUT in = {};
+    in.type = INPUT_MOUSE;
+    in.mi.dx = std::clamp(dx, -2000L, 2000L);
+    in.mi.dy = std::clamp(dy, -2000L, 2000L);
+    in.mi.dwFlags = MOUSEEVENTF_MOVE;
+    if (in.mi.dx || in.mi.dy) SendInput(1, &in, sizeof(INPUT));
+  }
+
+  void pad(int slot, const XusbReport& r) {
+    if (!gamepad || slot < 0 || slot > 3) return;
+    Vigem::Pad& p = vg.pads[slot];
+    if (!p.serial) {
+      uint64_t now = nowUs();
+      if (p.failedAt && now - p.failedAt < 5000000) return;  // не вышло — повтор не чаще раза в 5 с
+      bool ok = vg.plug(slot);
+      if (!ok) p.failedAt = now;
+      logf(ok ? "ввод: геймпад %d подключён (ViGEmBus, номер %lu)" : "ввод: геймпад %d не подключился (%lu)", slot, ok ? p.serial : GetLastError());
+      printf("pad %d %s\n", slot, ok ? "ok" : "fail");
+      fflush(stdout);
+      if (!ok) return;
+    }
+    vg.submit(slot, r);
+  }
+
+  void reset() {
+    for (int vk = 1; vk < 512; vk++) if (keyDown[vk]) { sendKey(vk, false); keyDown[vk] = false; }
+    for (int b = 0; b < 5; b++) if (btnDown[b]) { sendButton(b, false); btnDown[b] = false; }
+    const XusbReport neutral = {};
+    for (int i = 0; i < 4; i++) vg.submit(i, neutral);
+  }
+
+  void logTarget() {
+    if (hwnd) logf("ввод: цель — окно %lld", (long long)(intptr_t)hwnd);
+    else logf("ввод: цель — %ld,%ld %ldx%ld", rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+  }
+
+  bool setTarget(const char* kind, const char* v) {
+    if (!strcmp(kind, "monitor")) {
+      long x, y, w, h;
+      if (sscanf(v, "%ld,%ld,%ld,%ld", &x, &y, &w, &h) != 4 || w <= 0 || h <= 0) return false;
+      rect = { x, y, x + w, y + h };
+      hwnd = nullptr;
+      return true;
+    }
+    if (!strcmp(kind, "hwnd")) {
+      long long n = _strtoi64(v, nullptr, 10);
+      if (n <= 0) return false;
+      hwnd = (HWND)(intptr_t)n;
+      badTarget = false;
+      return true;
+    }
+    return false;
+  }
+
+  void command(const std::string& s) {
+    char op[16] = {};
+    int n = 0;
+    if (sscanf(s.c_str(), "%15s%n", op, &n) != 1) return;
+    const char* a = s.c_str() + n;
+    char d = 0;
+    int i1 = 0;
+    long l1 = 0, l2 = 0;
+    if (!strcmp(op, "k")) {
+      if (sscanf(a, "%d %c", &i1, &d) == 2 && (d == 'd' || d == 'u')) key(i1, d == 'd');
+    } else if (!strcmp(op, "m")) {
+      if (sscanf(a, "%ld %ld", &l1, &l2) == 2) moveAbs(l1, l2);
+    } else if (!strcmp(op, "r")) {
+      if (sscanf(a, "%ld %ld", &l1, &l2) == 2) moveRel(l1, l2);
+    } else if (!strcmp(op, "b")) {
+      if (sscanf(a, "%d %c", &i1, &d) == 2 && (d == 'd' || d == 'u')) button(i1, d == 'd');
+    } else if (!strcmp(op, "w")) {
+      if (sscanf(a, "%ld %ld", &l1, &l2) == 2) wheel(l1, l2);
+    } else if (!strcmp(op, "p")) {
+      int slot, lt, rt, lx, ly, rx, ry;
+      unsigned btn;
+      if (sscanf(a, "%d %u %d %d %d %d %d %d", &slot, &btn, &lt, &rt, &lx, &ly, &rx, &ry) == 8) {
+        XusbReport r = { (USHORT)(btn & 0xF7FF), (BYTE)std::clamp(lt, 0, 255), (BYTE)std::clamp(rt, 0, 255),
+                         (SHORT)std::clamp(lx, -32768, 32767), (SHORT)std::clamp(ly, -32768, 32767),
+                         (SHORT)std::clamp(rx, -32768, 32767), (SHORT)std::clamp(ry, -32768, 32767) };
+        pad(slot, r);
+      }
+    } else if (!strcmp(op, "unplug")) {
+      if (sscanf(a, "%d", &i1) == 1 && i1 >= 0 && i1 < 4) vg.unplug(i1);
+    } else if (!strcmp(op, "target")) {
+      char kind[16] = {}, val[64] = {};
+      if (sscanf(a, "%15s %63s", kind, val) == 2 && setTarget(kind, val)) logTarget();
+      else logf("ввод: неверная цель");
+    } else if (!strcmp(op, "reset")) {
+      reset();
+    } else if (!strcmp(op, "pos")) {
+      POINT pt = {};
+      GetCursorPos(&pt);
+      printf("pos %ld %ld\n", pt.x, pt.y);
+      fflush(stdout);
+    }
+  }
+};
+
+static int runInput(const Args& a) {
+  static InputCtl ctl;
+  ctl.protectPid = a.protectPid;
+  if (a.hwnd) ctl.hwnd = a.hwnd;
+  else ctl.rect = a.hasMonitor ? a.monitor : monitorRect(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+  ctl.logTarget();
+  int bus = ctl.vg.open();
+  ctl.gamepad = bus == 1;
+  logf(bus == 1 ? "ввод: ViGEmBus есть — геймпады доступны" : bus == 0 ? "ввод: драйвер ViGEmBus не установлен — только клавиатура и мышь"
+                                                                   : "ввод: ViGEmBus не открылся — только клавиатура и мышь");
+  printf("READY gamepad=%d%s\n", bus == 1 ? 1 : 0, bus == 1 ? "" : bus == 0 ? " reason=no-vigem" : " reason=error");
+  fflush(stdout);
+  HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+  char buf[4096];
+  std::string line;
+  bool tooLong = false;
+  for (;;) {
+    DWORD n = 0;
+    if (!ReadFile(in, buf, sizeof buf, &n, nullptr) || n == 0) break;
+    for (DWORD i = 0; i < n; i++) {
+      char c = buf[i];
+      if (c == '\n' || c == '\r') {
+        if (!tooLong && !line.empty()) ctl.command(line);
+        line.clear();
+        tooLong = false;
+      } else if (line.size() < 200) {
+        line.push_back(c);
+      } else {
+        tooLong = true;  // строки длиннее команд протокола — мусор, целиком
+      }
+    }
+  }
+  ctl.reset();
+  ctl.vg.close();
+  if (ctl.skipped) logf("ввод: %d нажатий не допущено в окно Astra", ctl.skipped);
+  logf("ввод: завершён");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Args a;
   if (!parseArgs(argc, argv, a)) {
-    fprintf(stderr, "usage: sozvon-capture (--monitor X,Y,W,H | --hwnd N | --audio-exclude-pid PID | --keys [--watch VK,…] | --media) [--max-width W] [--max-height H] [--fps F] [--no-cursor] [--listen --token T --origin O]\n");
+    fprintf(stderr, "usage: sozvon-capture (--monitor X,Y,W,H | --hwnd N | --audio-exclude-pid PID | --keys [--watch VK,…] | --media | --input [--monitor X,Y,W,H | --hwnd N] [--protect-pid PID]) [--max-width W] [--max-height H] [--fps F] [--no-cursor] [--listen --token T --origin O]\n");
     return 2;
   }
   // физические пиксели во всех API (позиция курсора, рамка окна, координаты мониторов)
   typedef BOOL(WINAPI * SetCtx)(HANDLE);
   if (auto f = (SetCtx)(void*)GetProcAddress(GetModuleHandleA("user32.dll"), "SetProcessDpiAwarenessContext")) f((HANDLE)-4 /* PER_MONITOR_AWARE_V2 */);
   else SetProcessDPIAware();
+  if (a.input) return runInput(a);  // текстовый режим: команды в stdin, READY/pad в stdout
   if (a.media) {  // текстовый режим: строки JSON (UTF-8) в stdout, конец stdin — выход
     _setmode(_fileno(stdout), _O_BINARY);
     CreateThread(nullptr, 0, stdinThread, nullptr, 0, nullptr);

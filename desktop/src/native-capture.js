@@ -24,11 +24,9 @@ function helperCommand() {
 
 const isAvailable = () => !!helperCommand();
 
-/** Аргументы помощника для источника desktopCapturer ('screen:…' / 'window:HWND:…') */
-async function sourceArgs(sourceId) {
-  const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
-  const src = sources.find((s) => s.id === sourceId);
-  if (!src) return null;
+/** Источник desktopCapturer ('screen:…' / 'window:HWND:…') → цель помощника: ['--hwnd', N] | ['--monitor', 'X,Y,W,H'] */
+function sourceTargetArgs(src) {
+  if (!src || typeof src.id !== 'string') return null;
   if (src.id.startsWith('window:')) {
     const hwnd = src.id.split(':')[1];
     return /^\d+$/.test(hwnd) ? ['--hwnd', hwnd] : null;
@@ -37,6 +35,12 @@ async function sourceArgs(sourceId) {
   // физические пиксели (помощник работает с учётом DPI каждого монитора)
   const r = process.platform === 'win32' ? screen.dipToScreenRect(null, d.bounds) : d.bounds;
   return ['--monitor', `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`];
+}
+
+/** Аргументы помощника для источника по его id */
+async function sourceArgs(sourceId) {
+  const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+  return sourceTargetArgs(sources.find((s) => s.id === sourceId));
 }
 
 /** Запустить помощник; resolve({proc, url}) после строки "PORT n" */
@@ -85,8 +89,9 @@ function stopProc(proc) {
 /**
  * Сессии захвата. start(webContents, {sourceId, maxWidth, maxHeight, fps}) → {ok, token, url} | {ok:false, error}.
  * Конец сессии (помощник вышел сам) — событие 'desktop:native-capture-ended' ({token, reason}) в страницу.
+ * onSource(args) — запущен захват экрана/окна (args — ['--monitor', …] | ['--hwnd', …]): цель мыши для Remote Play.
  */
-function createNativeCapture({ log = console.log } = {}) {
+function createNativeCapture({ log = console.log, onSource = () => {} } = {}) {
   const sessions = new Map();
   const clamp = (v, lo, hi, def) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || def));
   const norm = (o = {}) => ({
@@ -119,6 +124,7 @@ function createNativeCapture({ log = console.log } = {}) {
       s.proc = proc;
       sessions.set(token, s);
       watch(s, proc);
+      try { onSource(args); } catch (e) { s.log(e?.message || e); }
       return { ok: true, token, url };
     } catch (e) {
       s.log(e.message);
@@ -188,4 +194,4 @@ function createNativeCapture({ log = console.log } = {}) {
   return { isAvailable, start, startAudio, control, stopAll, get count() { return sessions.size; } };
 }
 
-module.exports = { createNativeCapture, helperCommand };
+module.exports = { createNativeCapture, helperCommand, sourceTargetArgs };
