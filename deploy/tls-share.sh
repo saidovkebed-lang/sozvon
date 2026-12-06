@@ -95,8 +95,10 @@ PY
 }
 
 ensure_stream_module() {
-  if ls /etc/nginx/modules-enabled/ 2>/dev/null | grep -q 'mod-stream'; then return 0; fi
-  if nginx -V 2>&1 | grep -q -- '--with-stream[^=]' ; then return 0; fi   # собран с stream статически
+  # подключён модуль: …/modules-enabled/50-mod-stream.conf (не «.conf.removed» после apt remove)
+  if ls /etc/nginx/modules-enabled/ 2>/dev/null | grep -qE 'mod-stream\.conf$'; then return 0; fi
+  # собран с stream статически: ровно «--with-stream» (не «--with-stream=dynamic» и не «--with-stream_ssl_…»)
+  if nginx -V 2>&1 | tr ' ' '\n' | grep -qx -- '--with-stream'; then return 0; fi
   have apt-get || die "У nginx нет модуля stream (нужен пакет libnginx-mod-stream)"
   info "Ставлю модуль nginx stream (libnginx-mod-stream)…"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q libnginx-mod-stream >/dev/null \
