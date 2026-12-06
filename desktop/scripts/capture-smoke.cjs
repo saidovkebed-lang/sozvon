@@ -1,7 +1,8 @@
 'use strict';
 // Проверка sozvon-capture.exe на настоящей Windows (CI): кадры в stdout и по HTTP (--listen), звук, клавиши рации,
 // медиасессии и ввод Remote Play (--input). Запуск: node scripts/capture-smoke.cjs [путь к exe]
-// SMOKE_ONLY=input — только Remote Play; SMOKE_GAMEPAD=1 — драйвер ViGEmBus установлен, геймпад обязателен.
+// SMOKE_ONLY=input — только Remote Play; SMOKE_GAMEPAD=1 — драйвер ViGEmBus установлен, геймпад обязателен;
+// SMOKE_ONLY=vigem-open | vigem-plug — по шагам: только шина ViGEmBus / плюс подключение одного геймпада.
 const { spawn } = require('node:child_process');
 const http = require('node:http');
 const path = require('node:path');
@@ -212,8 +213,12 @@ async function waitFor(fn, ms = 5000) {
   return fn();
 }
 
-function xinputState(index) {
-  // XInputGetState через PowerShell (P/Invoke xinput1_4.dll): "pkt buttons lt rt lx ly rx ry" или ошибка
+// Обещание с пределом по времени: не уложилось — fallback (смок не должен висеть часами)
+const within = (promise, ms, fallback) => Promise.race([promise, sleep(ms).then(() => fallback)]);
+const say = (m) => console.log(`   ${m}`);
+
+/** Состояние XInput всех четырёх слотов одним PowerShell (P/Invoke xinput1_4.dll): ["OK b lt rt lx ly rx ry" | "ERR код", …] */
+async function xinputStates() {
   const ps = [
     "Add-Type -TypeDefinition @'",
     'using System; using System.Runtime.InteropServices;',
@@ -222,33 +227,75 @@ function xinputState(index) {
     '  [DllImport("xinput1_4.dll")] public static extern uint XInputGetState(uint i, out S s);',
     '}',
     "'@",
-    '$s = New-Object XI+S',
-    `$r = [XI]::XInputGetState(${index}, [ref]$s)`,
-    'if ($r -ne 0) { Write-Output "ERR $r" } else { Write-Output ("OK " + $s.b + " " + $s.lt + " " + $s.rt + " " + $s.lx + " " + $s.ly + " " + $s.rx + " " + $s.ry) }',
+    'for ($i = 0; $i -lt 4; $i++) {',
+    '  $s = New-Object XI+S',
+    '  $r = [XI]::XInputGetState($i, [ref]$s)',
+    '  if ($r -ne 0) { Write-Output "ERR $r" } else { Write-Output ("OK " + $s.b + " " + $s.lt + " " + $s.rt + " " + $s.lx + " " + $s.ly + " " + $s.rx + " " + $s.ry) }',
+    '}',
   ].join('\r\n');
-  return new Promise((resolve) => {
-    const p = spawn('powershell', ['-NoProfile', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    p.stdout.on('data', (c) => { out += c; });
-    p.stderr.on('data', (c) => { out += c; });
-    p.on('exit', () => resolve(out.trim()));
-    p.on('error', (e) => resolve(String(e)));
-  });
+  const p = spawn('powershell', ['-NoProfile', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  p.stdout.on('data', (c) => { out += c; });
+  p.stderr.on('data', (c) => { out += c; });
+  const done = new Promise((resolve) => { p.on('close', resolve); p.on('error', resolve); });
+  if ((await within(done, 30000, 'timeout')) === 'timeout') {
+    try { p.kill(); } catch { /* ignore */ }
+    return [`таймаут PowerShell: ${out.trim()}`];
+  }
+  return out.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/** Завершить помощник концом stdin: код выхода; null — не вышел и за 10 с (тогда kill) */
+async function finish(p, closed) {
+  try { p.stdin.end(); } catch { /* ignore */ }
+  const code = await within(closed, 10000, 'timeout');
+  if (code !== 'timeout') return code;
+  try { p.kill(); } catch { /* ignore */ }
+  await within(closed, 5000, null);
+  return null;
+}
+
+// ViGEmBus по шагам (отдельные шаги CI: если виртуальная машина раннера «теряется», видно, на каком действии):
+// SMOKE_ONLY=vigem-open — только открытие шины и проверка версии (READY gamepad=1);
+// SMOKE_ONLY=vigem-plug — плюс подключение одного геймпада ("pad 0 ok") и отключение по концу stdin.
+async function runVigem({ plug }) {
+  console.log(`== ViGEmBus: ${plug ? 'подключение геймпада' : 'открытие шины'}`);
+  const p = spawn(EXE, ['--input', '--monitor', '100,100,400,300']);
+  const out = lineReader(p.stdout);
+  const errOut = lineReader(p.stderr);
+  const closed = new Promise((resolve) => p.on('close', resolve));
+  await waitFor(() => out.lines[0], 15000);
+  const ready = out.lines[0] || '(нет)';
+  say(`первая строка: ${ready}`);
+  let ok = ready === 'READY gamepad=1';
+  if (ok && plug) {
+    try { p.stdin.write('p 0 1 0 0 0 0 0 0\n'); } catch { /* вышел */ }
+    const pad = await waitFor(() => out.lines.find((l) => /^pad 0 /.test(l)), 20000);
+    say(`геймпад: ${pad || 'нет ответа за 20 с'}`);
+    if (pad !== 'pad 0 ok') ok = false;
+    else await sleep(2000);
+  }
+  const code = await finish(p, closed);
+  for (const l of errOut.lines) say(`[помощник] ${l}`);
+  say(`код выхода ${code === null ? '— не завершился за 15 с' : code}`);
+  return ok && code === 0;
 }
 
 async function runInput({ gamepad = false } = {}) {
-  const r = { ok: true, notes: [] };
-  const fail = (m) => { r.ok = false; r.notes.push(`ОШИБКА: ${m}`); };
-  const note = (m) => r.notes.push(m);
+  console.log('== input (Remote Play)');
+  const r = { ok: true };
+  const fail = (m) => { r.ok = false; say(`ОШИБКА: ${m}`); };
   // 65 A, 38 стрелка вверх, 104 цифра 8 блока (стрелка без EXTENDEDKEY), 160 левый Shift, 91 Win
   const keys = spawn(EXE, ['--keys', '--watch', '65,38,104,160,91']);
   const kout = lineReader(keys.stdout);
+  const keysClosed = new Promise((resolve) => keys.on('close', resolve));
   const p = spawn(EXE, ['--input', '--monitor', '100,100,400,300']);
   const out = lineReader(p.stdout);
-  let err = '';
-  p.stderr.on('data', (c) => { err += c; });
-  const exited = new Promise((resolve) => p.on('exit', resolve));
-  const cmd = (l) => p.stdin.write(`${l}\n`);
+  const errOut = lineReader(p.stderr);
+  const closed = new Promise((resolve) => p.on('close', resolve));
+  let shown = 0;
+  const flushErr = () => { while (shown < errOut.lines.length) say(`[помощник] ${errOut.lines[shown++]}`); };
+  const cmd = (l) => { try { p.stdin.write(`${l}\n`); } catch { /* помощник вышел */ } };
   const pos = async () => {
     const n = out.lines.filter((l) => l.startsWith('pos ')).length;
     cmd('pos');
@@ -259,6 +306,8 @@ async function runInput({ gamepad = false } = {}) {
   };
   await waitFor(() => out.lines[0] && kout.lines[0], 8000);
   r.ready = out.lines[0] || '(нет)';
+  say(`первая строка: ${r.ready}`);
+  flushErr();
   if (!/^READY gamepad=(1|0 reason=(no-vigem|error))$/.test(r.ready)) fail(`первая строка ${JSON.stringify(r.ready)}`);
   if (gamepad && r.ready !== 'READY gamepad=1') fail('ожидался ViGEmBus (SMOKE_GAMEPAD=1)');
 
@@ -275,14 +324,14 @@ async function runInput({ gamepad = false } = {}) {
   const moved = new Set(expectPos.map(([, , , q]) => (q ? `${q.x},${q.y}` : '?'))).size > 1;
   for (const [line, x, y, q] of expectPos) {
     const good = q && Math.abs(q.x - x) <= 2 && Math.abs(q.y - y) <= 2;
-    note(`${line} → курсор ${q ? `${q.x},${q.y}` : '?'} (ожидалось ${x},${y})${good ? '' : ' ✗'}`);
+    say(`${line} → курсор ${q ? `${q.x},${q.y}` : '?'} (ожидалось ${x},${y})${good ? '' : ' ✗'}`);
     if (moved && !good) fail(`курсор не там после «${line}»`);
   }
-  if (!moved) note('(курсор не двигается — у раннера нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+  if (!moved) say('(курсор не двигается — у раннера нет интерактивного рабочего стола? проверено только, что помощник не падает)');
   const before = await pos();
   cmd('r 40 -20');
   const after = await pos();
-  note(`r 40 -20 → ${before ? `${before.x},${before.y}` : '?'} → ${after ? `${after.x},${after.y}` : '?'} (с «повышенной точностью» Windows сдвиг может отличаться)`);
+  say(`r 40 -20 → ${before ? `${before.x},${before.y}` : '?'} → ${after ? `${after.x},${after.y}` : '?'} (с «повышенной точностью» Windows сдвиг может отличаться)`);
   if (moved && before && after && after.x <= before.x) fail('относительное движение не сдвинуло курсор');
 
   // клавиатура: SendInput скан-кодами → Raw Input второго помощника
@@ -291,52 +340,60 @@ async function runInput({ gamepad = false } = {}) {
   cmd('reset'); // A удерживается — reset должен отпустить
   await waitFor(() => kout.lines.includes('u 65'), 3000);
   const kl = kout.lines.slice(1);
-  r.keys = kl.join(', ') || '(ничего)';
+  say(`Raw Input: ${kl.join(', ') || '(ничего)'}`);
   if (kl.length) {
     for (const k of ['d 160', 'u 160', 'd 38', 'u 38', 'd 65', 'u 65']) if (!kl.includes(k)) fail(`Raw Input не увидел «${k}»`);
     if (kl.some((l) => / 104$/.test(l))) fail('стрелка пришла как цифра блока (нет EXTENDEDKEY)');
     if (kl.some((l) => / 91$/.test(l))) fail('клавиша Win не должна передаваться');
   } else {
-    note('(Raw Input ничего не увидел — нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+    say('(Raw Input ничего не увидел — нет интерактивного рабочего стола? проверено только, что помощник не падает)');
   }
 
-  // кнопки (без правой — контекстное меню), колесо, геймпад, мусор — без падения
+  // кнопки (без правой — контекстное меню), колесо, мусор — без падения
   for (const l of ['b 1 d', 'b 1 u', 'b 3 d', 'b 3 u', 'b 4 d', 'b 4 u', 'w 120 0', 'w -120 0', 'w 0 120',
-    'p 0 4097 200 10 32767 -32768 100 -100', 'zzz', 'k', 'k x d', 'b 9 d', 'p 9 1 1 1 1 1 1 1', 'target monitor 0,0,0,0',
-    'target hwnd 0', 'x'.repeat(500), 'm 99999999999999999999 -5']) cmd(l);
+    'zzz', 'k', 'k x d', 'b 9 d', 'p 9 1 1 1 1 1 1 1', 'target monitor 0,0,0,0', 'target hwnd 0', 'x'.repeat(500),
+    'm 99999999999999999999 -5']) cmd(l);
+  if (!(await pos())) fail('помощник не отвечает после мусорных строк');
+  flushErr();
+
+  // геймпад: без драйвера — молча ничего; с драйвером — "pad 0 ok" и состояние в XInput
+  say('геймпад: p 0 4097 200 10 32767 -32768 100 -100');
+  cmd('p 0 4097 200 10 32767 -32768 100 -100');
   if (r.ready === 'READY gamepad=1') {
-    const pad = await waitFor(() => out.lines.find((l) => /^pad 0 /.test(l)), 8000);
-    note(`геймпад: ${pad || 'нет ответа'}`);
+    const pad = await waitFor(() => out.lines.find((l) => /^pad 0 /.test(l)), 15000);
+    flushErr();
+    say(`геймпад: ${pad || 'нет ответа за 15 с'}`);
     if (pad !== 'pad 0 ok') fail('виртуальный геймпад не подключился');
     else {
-      await sleep(500);
-      const xs = [];
-      for (let i = 0; i < 4; i++) xs.push(`${i}: ${await xinputState(i)}`);
-      note(`XInput: ${xs.join(' | ')}`);
-      if (!xs.some((s) => / OK 4097 200 10 32767 -32768 100 -100$/.test(s))) fail('XInput не видит состояние виртуального геймпада');
+      await sleep(1000);
+      const xs = await xinputStates();
+      say(`XInput: ${xs.join(' | ')}`);
+      if (!xs.includes('OK 4097 200 10 32767 -32768 100 -100')) fail('XInput не видит состояние виртуального геймпада');
       cmd('reset');
       await sleep(500);
-      const xs2 = [];
-      for (let i = 0; i < 4; i++) xs2.push(`${i}: ${await xinputState(i)}`);
-      note(`XInput после reset: ${xs2.join(' | ')}`);
-      if (!xs2.some((s) => / OK 0 0 0 0 0 0 0$/.test(s))) fail('reset не вернул геймпад в нейтраль');
+      const xs2 = await xinputStates();
+      say(`XInput после reset: ${xs2.join(' | ')}`);
+      if (!xs2.includes('OK 0 0 0 0 0 0 0')) fail('reset не вернул геймпад в нейтраль');
+      cmd('unplug 0');
+      await sleep(1000);
+      say(`XInput после unplug: ${(await xinputStates()).join(' | ')}`);
     }
-  }
-  const alive = await pos();
-  if (!alive) fail('помощник не отвечает после мусорных строк');
-  p.stdin.end();
-  const kill = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } }, 10000);
-  r.code = await exited;
-  clearTimeout(kill);
-  if (r.code !== 0) fail(`код выхода ${r.code}`);
-  keys.stdin.end();
-  r.err = err;
+  } else if (await pos()) {
+    say('(без драйвера команда геймпада проигнорирована, помощник жив)');
+  } else fail('помощник не отвечает после команды геймпада');
+  flushErr();
+  r.code = await finish(p, closed);
+  flushErr();
+  say(`код выхода ${r.code === null ? '— не завершился за 15 с' : r.code}`);
+  if (r.code !== 0) fail('помощник не вышел с кодом 0 по концу stdin');
+  await finish(keys, keysClosed);
   return r;
 }
 
 // Окно самой Astra (--protect-pid) гостю недоступно: форма PowerShell на переднем плане, её процесс защищён —
 // нажатие не должно дойти (Raw Input второго помощника его не видит). Если форма не вышла на передний план — заметка.
 async function runProtect() {
+  console.log('== input --protect-pid');
   const ps1 = path.join(require('node:os').tmpdir(), `astra-protect-${process.pid}.ps1`);
   require('node:fs').writeFileSync(ps1, '﻿' + [
     'Add-Type -AssemblyName System.Windows.Forms',
@@ -354,41 +411,47 @@ async function runProtect() {
     '[System.Windows.Forms.Application]::Run($f)',
   ].join('\r\n'), 'utf8');
   const form = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: ['ignore', 'pipe', 'pipe'] });
+  form.on('error', (e) => say(`(PowerShell: ${e.message})`));
   const fo = lineReader(form.stdout);
   const fg = await waitFor(() => fo.lines.find((l) => l.startsWith('FG True ')), 15000);
   if (!fg) {
     try { form.kill(); } catch { /* ignore */ }
-    return { ok: true, note: `(форма не вышла на передний план: ${fo.lines.slice(-1)[0] || 'нет вывода'} — защита окна не проверена)` };
+    say(`(форма не вышла на передний план: ${fo.lines.slice(-1)[0] || 'нет вывода'} — защита окна не проверена)`);
+    return { ok: true };
   }
   const pid = fg.split(' ')[2];
   const keys = spawn(EXE, ['--keys', '--watch', '65']);
   const kout = lineReader(keys.stdout);
+  const keysClosed = new Promise((resolve) => keys.on('close', resolve));
   const p = spawn(EXE, ['--input', '--monitor', '600,400,300,200', '--protect-pid', pid]);
   const out = lineReader(p.stdout);
-  let err = '';
-  p.stderr.on('data', (c) => { err += c; });
+  const errOut = lineReader(p.stderr);
+  const closed = new Promise((resolve) => p.on('close', resolve));
   await waitFor(() => out.lines[0] && kout.lines[0], 8000);
-  for (const l of ['k 65 d', 'k 65 u', 'm 32768 32768', 'w 0 120']) p.stdin.write(`${l}\n`);
+  for (const l of ['k 65 d', 'k 65 u', 'm 32768 32768', 'w 0 120']) { try { p.stdin.write(`${l}\n`); } catch { /* вышел */ } }
   await sleep(1500);
-  p.stdin.end();
-  const code = await new Promise((resolve) => p.on('exit', resolve));
-  keys.stdin.end();
+  const code = await finish(p, closed);
+  await finish(keys, keysClosed);
   try { form.kill(); } catch { /* ignore */ }
   const seen = kout.lines.slice(1);
+  for (const l of errOut.lines) say(`[помощник] ${l}`);
+  say(`форма ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; код ${code}`);
   const ok = code === 0 && !seen.includes('d 65');
-  return { ok, note: `форма ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; код ${code}; ${err.trim().split('\n').filter((l) => /Astra|ввод/.test(l)).join(' / ')}` };
+  if (!ok) say('ОШИБКА: нажатие дошло до защищённого окна или помощник не завершился');
+  return { ok };
 }
 
 (async () => {
   let ok = true;
+  if (/^vigem-(open|plug)$/.test(process.env.SMOKE_ONLY || '')) {
+    const good = await runVigem({ plug: process.env.SMOKE_ONLY === 'vigem-plug' });
+    console.log(good ? 'CAPTURE SMOKE: OK' : 'CAPTURE SMOKE: FAIL');
+    process.exit(good ? 0 : 1);
+  }
   {
     const r = await runInput({ gamepad: process.env.SMOKE_GAMEPAD === '1' });
-    console.log(`== input: ${r.ready}, код ${r.code}, Raw Input: ${r.keys}`);
-    for (const n of r.notes) console.log(`   ${n}`);
-    console.log(r.err.trim().split('\n').map((l) => `   ${l}`).join('\n'));
     if (!r.ok) ok = false;
     const pr = await runProtect();
-    console.log(`== input --protect-pid: ${pr.ok ? 'ok' : 'FAIL'} ${pr.note}`);
     if (!pr.ok) ok = false;
     if (process.env.SMOKE_ONLY === 'input') {
       console.log(ok ? 'CAPTURE SMOKE: OK' : 'CAPTURE SMOKE: FAIL');

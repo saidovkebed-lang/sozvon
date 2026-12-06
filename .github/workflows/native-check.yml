@@ -13,6 +13,7 @@ permissions:
 jobs:
   capture:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: desktop
@@ -29,6 +30,7 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W3 native\capture\capture.cpp /Fonative\capture\build\ /Fenative\capture\build\sozvon-capture.exe /link /SUBSYSTEM:CONSOLE"
           if (!(Test-Path native\capture\build\sozvon-capture.exe)) { throw 'sozvon-capture.exe не собрался' }
       - name: Проверка sozvon-capture.exe
+        timeout-minutes: 10
         run: node scripts/capture-smoke.cjs
       - uses: actions/upload-artifact@v4
         with:
@@ -38,10 +40,12 @@ jobs:
 
   # Геймпады Remote Play: тот же помощник, но с драйвером ViGEmBus (на обычном раннере его нет — там проверяется
   # «gamepad=0 reason=no-vigem»). Драйвер подписан для настольной Windows и на серверной может не загрузиться —
-  # тогда только заметка; если загрузился — виртуальный геймпад и его состояние (XInput) обязательны.
+  # тогда только заметка. Шаги по отдельности (шина → один геймпад → весь смок с XInput): если виртуальная машина
+  # раннера «теряется» (так было с ViGEmBus на Windows Server), по шагам видно, на каком действии.
   gamepad:
     needs: capture
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: desktop
@@ -57,15 +61,36 @@ jobs:
       - name: Драйвер ViGEmBus
         id: vigem
         continue-on-error: true
+        timeout-minutes: 8
         shell: pwsh
         run: |
           choco install vigembus -y --no-progress
           $dev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Virtual Gamepad Emulation Bus*' }
           $dev | Format-Table -AutoSize Status, Class, FriendlyName, InstanceId
+          Get-ChildItem "$env:SystemRoot\System32\drivers\xusb*.sys" -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, Length
+          (Get-CimInstance Win32_OperatingSystem).Caption
           $ok = [bool]($dev | Where-Object { $_.Status -eq 'OK' })
           "present=$($ok.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+      - name: ViGEmBus — открытие шины
+        if: steps.vigem.outputs.present == 'true'
+        timeout-minutes: 3
+        run: node scripts/capture-smoke.cjs
+        env:
+          SMOKE_ONLY: vigem-open
+      - name: ViGEmBus — подключение геймпада
+        if: steps.vigem.outputs.present == 'true'
+        timeout-minutes: 3
+        run: node scripts/capture-smoke.cjs
+        env:
+          SMOKE_ONLY: vigem-plug
+      - name: Геймпады в системе
+        if: steps.vigem.outputs.present == 'true'
+        timeout-minutes: 2
+        shell: pwsh
+        run: Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Xbox|XUSB|Virtual Gamepad' } | Format-Table -AutoSize Status, Class, FriendlyName
       - name: Remote Play с геймпадом
         if: steps.vigem.outputs.present == 'true'
+        timeout-minutes: 5
         run: node scripts/capture-smoke.cjs
         env:
           SMOKE_ONLY: input

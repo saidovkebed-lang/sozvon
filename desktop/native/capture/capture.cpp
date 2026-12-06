@@ -1050,31 +1050,47 @@ static_assert(sizeof(VigemPlugin) == 16 && sizeof(XusbReport) == 12 && sizeof(Xu
 
 struct Vigem {
   HANDLE bus = INVALID_HANDLE_VALUE;
-  HANDLE ev = nullptr;
+  bool stuck = false;  // драйвер не завершил запрос даже после отмены — геймпады больше не трогаем
   struct Pad { ULONG serial = 0; XusbReport last = {}; bool sent = false; uint64_t failedAt = 0; } pads[4];
 
-  // DeviceIoControl с ожиданием (шина открыта с FILE_FLAG_OVERLAPPED, как в ViGEmClient); false — GetLastError()
+  // DeviceIoControl с ожиданием (шина открыта с FILE_FLAG_OVERLAPPED, как в ViGEmClient); false — GetLastError().
+  // Никогда не ждёт бесконечно: не уложился — отмена; не отменился за 2 с — OVERLAPPED остаётся драйверу (утечка
+  // вместо порчи памяти), шина помечается «зависшей». Вход METHOD_BUFFERED копируется в ядро сразу.
   bool call(DWORD code, void* in, DWORD size, DWORD timeoutMs) {
-    OVERLAPPED ov = {};
-    ov.hEvent = ev;
-    ResetEvent(ev);
-    DWORD n = 0;
-    if (DeviceIoControl(bus, code, in, size, nullptr, 0, &n, &ov)) return true;
-    if (GetLastError() != ERROR_IO_PENDING) return false;
-    if (WaitForSingleObject(ev, timeoutMs) != WAIT_OBJECT_0) {
-      CancelIoEx(bus, &ov);
-      GetOverlappedResult(bus, &ov, &n, TRUE);
-      SetLastError(WAIT_TIMEOUT);
-      return false;
+    if (stuck || bus == INVALID_HANDLE_VALUE) { SetLastError(ERROR_NOT_READY); return false; }
+    auto* ov = new OVERLAPPED{};
+    ov->hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov->hEvent) { delete ov; return false; }
+    DWORD n = 0, err = 0;
+    bool ok = DeviceIoControl(bus, code, in, size, nullptr, 0, &n, ov) != FALSE;
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+      if (WaitForSingleObject(ov->hEvent, timeoutMs) != WAIT_OBJECT_0) {
+        CancelIoEx(bus, ov);
+        if (WaitForSingleObject(ov->hEvent, 2000) != WAIT_OBJECT_0) {
+          stuck = true;
+          logf("ViGEmBus: запрос 0x%08lx не завершился и не отменился — геймпады отключены", (unsigned long)code);
+          SetLastError(WAIT_TIMEOUT);
+          return false;
+        }
+        GetOverlappedResult(bus, ov, &n, FALSE);
+        err = WAIT_TIMEOUT;
+      } else {
+        ok = GetOverlappedResult(bus, ov, &n, FALSE) != FALSE;
+        if (!ok) err = GetLastError();
+      }
+    } else if (!ok) {
+      err = GetLastError();
     }
-    return GetOverlappedResult(bus, &ov, &n, FALSE) != FALSE;
+    CloseHandle(ov->hEvent);
+    delete ov;
+    SetLastError(err);
+    return ok;
   }
 
   // 1 — шина открыта; 0 — драйвер не установлен; -1 — есть, но не открылась или другая версия
   int open() {
-    ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HDEVINFO set = SetupDiGetClassDevsW(&kVigemBusInterface, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-    if (!ev || set == INVALID_HANDLE_VALUE) return 0;
+    if (set == INVALID_HANDLE_VALUE) return 0;
     int rc = 0;
     SP_DEVICE_INTERFACE_DATA ifd = {};
     ifd.cbSize = sizeof ifd;
@@ -1103,19 +1119,26 @@ struct Vigem {
 
   // Подключить Xbox 360 (VID 045E, PID 028E — как vigem_target_x360_alloc): первый свободный серийный номер шины
   bool plug(int slot) {
-    if (bus == INVALID_HANDLE_VALUE) return false;
+    if (bus == INVALID_HANDLE_VALUE || stuck) return false;
     for (ULONG serial = 1; serial <= 256; serial++) {
       VigemPlugin pl = { sizeof(VigemPlugin), serial, 0, 0x045E, 0x028E };
       if (!call(kVigemPlugin, &pl, sizeof pl, 3000)) {
-        if (GetLastError() == WAIT_TIMEOUT) return false;
-        continue;  // номер занят (другая программа на ViGEmBus или наш же геймпад)
+        DWORD e = GetLastError();
+        if (e == WAIT_TIMEOUT || stuck) return false;
+        if (e != ERROR_INVALID_PARAMETER) logf("ViGEmBus: подключение с номером %lu — ошибка %lu", serial, e);
+        continue;  // номер занят (другая программа на ViGEmBus или наш же геймпад) — ERROR_INVALID_PARAMETER
       }
       // подключение асинхронное: ждём готовности (шина до 1.17 такого запроса не знает — ERROR_INVALID_PARAMETER)
       VigemSerial rd = { sizeof(VigemSerial), serial };
-      if (!call(kVigemWaitReady, &rd, sizeof rd, 5000) && GetLastError() != ERROR_INVALID_PARAMETER) {
-        VigemSerial un = { sizeof(VigemSerial), serial };
-        call(kVigemUnplug, &un, sizeof un, 3000);
-        return false;
+      if (!call(kVigemWaitReady, &rd, sizeof rd, 5000)) {
+        DWORD e = GetLastError();
+        if (e != ERROR_INVALID_PARAMETER) {
+          logf("ViGEmBus: геймпад %lu не стал готов (ошибка %lu) — отключаю", serial, e);
+          VigemSerial un = { sizeof(VigemSerial), serial };
+          call(kVigemUnplug, &un, sizeof un, 3000);
+          SetLastError(e);
+          return false;
+        }
       }
       pads[slot].serial = serial;
       pads[slot].sent = false;
@@ -1146,8 +1169,6 @@ struct Vigem {
     for (int i = 0; i < 4; i++) unplug(i);
     if (bus != INVALID_HANDLE_VALUE) CloseHandle(bus);  // закрытие шины и так отключает её геймпады (на случай падения)
     bus = INVALID_HANDLE_VALUE;
-    if (ev) CloseHandle(ev);
-    ev = nullptr;
   }
 };
 
