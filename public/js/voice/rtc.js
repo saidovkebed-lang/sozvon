@@ -141,6 +141,20 @@ class Peer {
       mgr.changed();
     };
     pc.ontrack = (ev) => this.onTrack(ev);
+    // DataChannel от собеседника («Remote Play»: вводы гостя стримеру — voice/remote-play.js проверяет сам)
+    pc.ondatachannel = ({ channel }) => {
+      if (mgr.onDataChannel) mgr.onDataChannel(this, channel);
+      else try { channel.close(); } catch { /* ignore */ }
+    };
+  }
+
+  /**
+   * Свой DataChannel на этом соединении. Первый канал добавляет в SDP m=application — сработает
+   * negotiationneeded, а perfect negotiation (выше) сама разрулит встречные offer. null — соединение закрыто.
+   */
+  openChannel(label, opts) {
+    if (this.closed || this.pc.signalingState === 'closed') return null;
+    try { return this.pc.createDataChannel(label, opts); } catch (e) { console.warn('[rtc] dataChannel', e); return null; }
   }
 
   send(data) {
@@ -320,6 +334,7 @@ class RtcManager {
     this.screenParams = null;   // { maxBitrate, maxFramerate, degradation } — качество демонстрации
     this.lastViewers = 0;
     this.onScreenViewers = null; // (n) => void — число зрителей моей трансляции изменилось
+    this.onDataChannel = null;   // (peer, channel) => void — собеседник открыл DataChannel (voice/remote-play.js)
     this.sfu = new SfuClient(this); // трансляции экрана через сервер (sfu.js); при сбое — mesh
     this.sfuScreen = false;         // моя трансляция идёт через SFU
     this.autoWatch = () => !!prefs.get('stream.autoWatch');

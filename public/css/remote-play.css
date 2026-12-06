@@ -1,0 +1,95 @@
+/* «Remote Play» (js/ui/remote-play.js): окно запроса и панель стримера, бейдж гостя, подписи на плитке трансляции */
+
+.rp-dock {
+  position: fixed;
+  right: calc(var(--members-w) + var(--sp-4));
+  bottom: 96px;
+  z-index: calc(var(--z-player) + 1);
+  display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2);
+  width: min(360px, calc(100vw - 2 * var(--sp-4)));
+  max-height: calc(100vh - 96px - var(--header-h) - var(--sp-4));
+  overflow-y: auto;
+  pointer-events: none;
+}
+.rp-dock[hidden] { display: none; }
+
+.rp-card {
+  display: grid; gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) calc(var(--sp-3) + 4px);
+  position: relative;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  overflow: hidden;
+  pointer-events: auto;
+  animation: toast-in var(--dur-slow) var(--ease-spring) both;
+}
+.rp-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--accent); }
+.rp-host::before { background: var(--ok); }
+.rp-card__title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: var(--fw-semibold); font-size: var(--fs-md, 14px); }
+.rp-card__title > span { min-width: 0; overflow-wrap: anywhere; }
+.rp-card__title .icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.rp-card__count { margin-left: auto; flex: none; color: var(--text-faint); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.rp-card__sub { margin: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.rp-card__hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
+.rp-card__hint--warn { color: var(--warn); }
+.rp-card__hint a { color: inherit; text-decoration: underline; }
+.rp-card__foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.rp-card__row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.rp-card__row > .rp-card__title { flex: 1; }
+.rp-card__row > .btn { flex: none; }
+.rp-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted; }
+.rp-link:hover { text-decoration: underline; }
+.rp-card__foot .kbd { height: 22px; min-width: 22px; font-size: var(--fs-xs); }
+
+.rp-ask__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.rp-ask__actions .btn { flex: 1 1 auto; }
+
+.rp-host__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.rp-host__guest { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rp-host__who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rp-host__name { font-weight: var(--fw-semibold); }
+.rp-host__mode { color: var(--text-muted); }
+.rp-host__revoke { margin-left: auto; flex: none; }
+
+/* плитка трансляции: «🎮 Имя играет» под «LIVE» */
+.tile__rp-cap {
+  position: absolute; top: calc(var(--sp-2) + 26px); left: var(--sp-2); z-index: 2;
+  max-width: calc(100% - 2 * var(--sp-2));
+  height: 22px; padding: 0 8px; line-height: 22px;
+  border-radius: var(--r-pill);
+  background: rgba(8, 9, 12, 0.74); color: #fff;
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+}
+.tile__rp-ask .icon { width: 16px; height: 16px; }
+/* гость управляет этой игрой: видно и в полноэкранном просмотре (это часть плитки) */
+.tile__rp-me {
+  position: absolute; left: 50%; bottom: calc(var(--sp-2) + 40px); transform: translateX(-50%); z-index: 3;
+  display: flex; align-items: center; gap: 6px;
+  max-width: calc(100% - 2 * var(--sp-2));
+  padding: 3px 3px 3px 10px;
+  border-radius: var(--r-pill);
+  background: rgba(8, 9, 12, 0.78); color: #fff;
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+}
+.tile__rp-me-text { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile__rp-me-text .icon { flex: none; width: 15px; height: 15px; }
+.tile__rp-me .btn { flex: none; min-height: 26px; color: #fff; background: rgba(255, 255, 255, 0.12); }
+.tile__rp-me .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.stage__grid.has-focus .tile:not(.tile--focused) > .tile__rp,
+.stage__grid:has(.tile--focused) .tile:not(.tile--focused) > .tile__rp { display: none; }
+
+@media (max-width: 1023.98px) {
+  .rp-dock { right: var(--sp-4); }
+}
+@media (max-width: 639.98px) {
+  .rp-dock { left: var(--sp-4); right: var(--sp-4); width: auto; bottom: 84px; }
+  .tile__rp-me .tile__rp-me-text { display: none; }
+}

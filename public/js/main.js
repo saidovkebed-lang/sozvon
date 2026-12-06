@@ -22,6 +22,8 @@ import { initPush, syncPushSubscription, disablePush } from './push.js';
 import { openServerModal } from './ui/servers.js';
 import { initVoiceSocket, resetVoice, joinVoice, leaveVoice } from './voice/voice.js';
 import { rtc } from './voice/rtc.js';
+import { initRemotePlay } from './voice/remote-play.js';
+import { initRemotePlayUi } from './ui/remote-play.js';
 import { music } from './music.js';
 import { initPwa, maybeShowInstallHint } from './pwa.js';
 import { initAppearance } from './ui/appearance.js';
@@ -69,6 +71,8 @@ function initUi() {
   initRecap(); // «Astra Итоги»
   initAdmin(); // админ-панель экземпляра (только администраторам)
   initVoiceSocket(sock.on);
+  initRemotePlay(sock.on); // «Remote Play»: гость управляет игрой стримера
+  initRemotePlayUi();
   initSounds();
   initNotifications(sock.on);
   initKeybinds();

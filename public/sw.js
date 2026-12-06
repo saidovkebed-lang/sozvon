@@ -63,6 +63,7 @@ const SHELL = [
   '/js/voice/native-capture.js',
   '/js/voice/rtc.js',
   '/js/voice/voice.js',
+  '/css/remote-play.css', '/js/ui/remote-play.js', '/js/voice/remote-play.js', '/js/voice/rp-proto.js', // «Remote Play»
   '/js/audio/engine.js',
   '/js/audio/mic-chain.js',
   '/js/audio/rnnoise.js',

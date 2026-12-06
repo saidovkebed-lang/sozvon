@@ -10,6 +10,7 @@ import { toast, toastError } from '../ui/toasts.js';
 import { music } from '../music.js';
 import { api } from '../api.js';
 import { prefs } from '../prefs.js';
+import { remotePlaySupported, onStreamStopped as rpStreamStopped, onVoiceEnded as rpVoiceEnded } from './remote-play.js';
 
 /** Качество демонстрации (SPEC-v3 §2.4).
  * hint 'motion' везде: с 'detail' браузер при нехватке канала/процессора держит разрешение ценой кадров —
@@ -58,6 +59,7 @@ function sendState() {
     deafened: state.deafened,
     streaming: state.streaming,
     camera: state.camera,
+    remotePlay: remotePlaySupported(), // «Remote Play»: гости могут просить управление моей игрой
   });
 }
 
@@ -118,6 +120,7 @@ export async function leaveVoice({ silent = false } = {}) {
   state.streaming = false;
   state.camera = false;
   state.speaking.clear();
+  rpVoiceEnded();
   rtc.stop();
   music.refresh();
   notify('voice', 'me', 'music');
@@ -138,6 +141,7 @@ export function resetVoice() {
   state.streaming = false;
   state.camera = false;
   state.speaking.clear();
+  rpVoiceEnded();
   rtc.stop();
   music.refresh();
   notify('voice', 'me', 'music');
@@ -290,6 +294,7 @@ export function stopScreen() {
   if (!state.streaming && !rtc.local.screen) return;
   state.streaming = false;
   stopNative();
+  rpStreamStopped(); // гости больше не управляют моей игрой
   rtc.setLocalStream('screen', null);
   sendState();
   notify('me', 'voice');

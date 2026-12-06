@@ -30,6 +30,7 @@ import { emit as emitEvent } from './events.js';
 import { cleanEmoji, setReaction, publicReactions } from './reactions.js';
 import { Limiter } from './rate-limit.js';
 import { createScheduleEvents } from './schedule-events.js';
+import { createRemotePlay } from './remote-play.js';
 
 const serverRoom = (id) => `server:${id}`;
 const userRoom = (id) => `user:${id}`;
@@ -93,8 +94,13 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
     target.emit(event, payload);
   }
 
-  // onLeave: участник ушёл из голосового канала — закрыть его трансляцию/просмотр в SFU
-  const voice = createVoice(io, { getBotSocket: () => botSocket, emitToViewers, onLeave: (sid) => sfu?.removePeer(sid) });
+  // onLeave: участник ушёл из голосового канала — закрыть его трансляцию/просмотр в SFU и сессии Remote Play
+  let remotePlay = null;
+  const voice = createVoice(io, {
+    getBotSocket: () => botSocket, emitToViewers,
+    onLeave: (sid) => { sfu?.removePeer(sid); remotePlay?.onLeave(sid); },
+  });
+  remotePlay = createRemotePlay(io, { voice }); // «Remote Play» (server/remote-play.js): гость управляет игрой стримера
   const watch = createWatch(io, { voice, emitToViewers, dataDir }); // «Смотреть вместе» (server/watch.js)
 
   function emitPresence(userId) {
@@ -1015,6 +1021,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
       const server = ch && findServer(ch.serverId);
       const allowStream = !!server && has(computeChannel(server, ch.id, user.id), PERMS.STREAM);
       voice.updateState(socket, payload, { allowStream });
+      remotePlay.onVoiceState(socket.id); // перестал транслировать → гости больше не управляют
       // значок «Стример»: первая трансляция экрана
       if (payload.streaming === true && allowStream && markStreamed(findUser(user.id))) {
         save();
@@ -1033,6 +1040,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
         return !!server && isMember(server, user.id) && has(computeChannel(server, ch.id, user.id), PERMS.STREAM);
       },
     });
+    remotePlay.attach({ socket, user, on, fail });
 
     on('music:command', ({ command, args }) => {
       const cmd = str(command).trim().toLowerCase();

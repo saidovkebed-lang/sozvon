@@ -9,6 +9,8 @@ import { audioEngine } from '../audio/engine.js';
 import { prefs } from '../prefs.js';
 import { joinVoice, leaveVoice, toggleMute, toggleDeafen, toggleScreen, toggleCamera } from '../voice/voice.js';
 import { streamHealthBadge, viewerStatsEl, syncHealth, initStreamHealth } from './stream-health.js';
+import { tileSig as rpTileSig, decorateScreenTile as rpDecorate } from './remote-play.js';
+import { tileClick as rpTileClick } from '../voice/remote-play.js';
 
 const tiles = new Map();   // key -> { el, stream, sig }
 let focusedKey = null;
@@ -28,6 +30,7 @@ function buildTile(key) {
   const el = h('div', { class: 'tile', dataset: { key }, tabindex: '0', role: 'button' });
   el.addEventListener('click', (e) => {
     if (e.target.closest('.tile__expand')) return;
+    if (rpTileClick(el, e)) return; // «Remote Play»: гость в полном режиме — клик по видео начинает захват
     focusedKey = focusedKey === key ? null : key;
     render();
   });
@@ -45,7 +48,7 @@ function toggleFullscreen(el) {
 
 function fillTile(entry, d) {
   const { el } = entry;
-  const { member: m, kind, stream, self, peer, watching, hasStream } = d;
+  const { member: m, kind, stream, self, peer, watching, hasStream, inThis } = d;
   el.dataset.socketId = m.socketId;
   if (m.userId) el.dataset.userId = m.userId;
   el.dataset.kind = kind;
@@ -62,7 +65,7 @@ function fillTile(entry, d) {
   const u = { ...m, ...(findUser(m.userId) || {}), id: m.userId };
   const avatarSig = `${u.avatar}|${u.avatarAnimated}|${u.color}|${u.avatarFrame || ''}`;
   const name = displayName(u);
-  const sig = [stream?.id || '', hasStream?.id || '', watching ? 1 : 0, stream?.getAudioTracks().length || 0, name, u.color, u.avatar, u.avatarAnimated, m.muted, m.deafened, m.serverMute, m.serverDeafen, kind, m.streaming, m.isBot, u.avatarFrame].join('|');
+  const sig = [stream?.id || '', hasStream?.id || '', watching ? 1 : 0, stream?.getAudioTracks().length || 0, name, u.color, u.avatar, u.avatarAnimated, m.muted, m.deafened, m.serverMute, m.serverDeafen, kind, m.streaming, m.isBot, u.avatarFrame, kind === 'screen' ? rpTileSig(m) : ''].join('|');
   if (entry.sig === sig && entry.streamRef === stream) return;
   entry.sig = sig;
 
@@ -92,7 +95,7 @@ function fillTile(entry, d) {
   }
 
   // подписи и бейджи
-  el.querySelectorAll('.tile__label, .badge, .tile__expand, .tile__more, .tile__action').forEach((x) => x.remove());
+  el.querySelectorAll('.tile__label, .badge, .tile__expand, .tile__more, .tile__action, .tile__rp').forEach((x) => x.remove());
   const label = h('div', { class: 'tile__label' }, h('span', null, kind === 'screen' ? `${name} — экран` : name));
   if (kind === 'main') {
     if (m.deafened || m.serverDeafen) label.append(icon('i-headphones-off', 'icon--sm'));
@@ -116,6 +119,7 @@ function fillTile(entry, d) {
         rtc.setWatching(m.socketId, false);
       }));
     }
+    rpDecorate(el, m, { self, watching: watching && !!stream, inThis }); // «🎮 Имя играет», «Попросить управление»
   }
   // Звук трансляции у зрителя: кнопка + ползунок громкости (0–200 %, свой для каждого стримера, запоминается).
   // Элемент не пересоздаётся при перерисовке плитки — иначе ползунок обрывался бы посреди перетаскивания.
@@ -232,7 +236,7 @@ function render() {
     if (scr) {
       // Экономия процессора: свою трансляцию не рисуем (если не включено превью), чужую — только по «Смотреть»
       const watching = self ? !!prefs.get('stream.selfPreview') : rtc.isWatching(m.socketId);
-      wanted.push({ key: `${m.socketId}:screen`, member: m, kind: 'screen', stream: watching && liveVideo(scr) ? scr : null, hasStream: scr, watching, self, peer });
+      wanted.push({ key: `${m.socketId}:screen`, member: m, kind: 'screen', stream: watching && liveVideo(scr) ? scr : null, hasStream: scr, watching, self, peer, inThis });
     }
   }
 
@@ -278,7 +282,7 @@ function updateSpeaking() {
 }
 
 export function initStage() {
-  subscribe(['nav', 'voice', 'me', 'servers', 'profile'], render);
+  subscribe(['nav', 'voice', 'me', 'servers', 'profile', 'remotePlay'], render);
   subscribe('speaking', updateSpeaking);
   rtc.onChange(render);
   initStreamHealth();
