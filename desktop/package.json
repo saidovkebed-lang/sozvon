@@ -1,13 +1,13 @@
 {
   "name": "sozvon-desktop",
   "productName": "Sozvon",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Astra — приложение для ПК",
   "author": "Sozvon",
   "license": "UNLICENSED",
   "private": true,
   "main": "src/main.js",
-  "homepage": "https://89-108-81-153.sslip.io",
+  "homepage": "https://138-249-199-175.sslip.io",
   "scripts": {
     "start": "electron .",
     "icons": "node scripts/make-icons.mjs",

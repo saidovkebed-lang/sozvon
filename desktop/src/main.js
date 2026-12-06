@@ -17,7 +17,9 @@ const { createNativeCapture } = require('./native-capture');
 
 const APP_ID = 'io.sslip.sozvon.desktop';
 const DISPLAY_NAME = 'Astra';
-const DEFAULT_SERVER = 'https://89-108-81-153.sslip.io';
+const DEFAULT_SERVER = 'https://138-249-199-175.sslip.io';
+// Прежние адреса сервера Astra (сервер переехал) — сохранённый в настройках старый адрес меняем на новый
+const OLD_SERVERS = ['https://89-108-81-153.sslip.io'];
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
 const IS_LINUX = process.platform === 'linux';
@@ -43,6 +45,8 @@ const DEFAULT_CONFIG = {
   notifiedTray: false,
 };
 let config = loadConfig();
+// (в памяти при каждом запуске; в файл попадёт со следующим сохранением настроек — saveConfig здесь ещё недоступен)
+if (OLD_SERVERS.includes(normalizeUrl(config.serverUrl))) config.serverUrl = DEFAULT_SERVER;
 if (config.startHiddenOnce) { startHidden = true; delete config.startHiddenOnce; }
 // Демонстрация на Windows по умолчанию — штатный захват Chromium (Windows Graphics Capture от Microsoft).
 // Свой захват (native-capture.js, DXGI Desktop Duplication) — по галочке в трее: рисует курсор в играх
@@ -526,7 +530,7 @@ function openSetup() {
 let checkSeq = 0;
 async function checkServer(url, trustCert) {
   const origin = normalizeUrl(url);
-  if (!origin) return { ok: false, error: 'Неверный адрес. Пример: https://89-108-81-153.sslip.io' };
+  if (!origin) return { ok: false, error: 'Неверный адрес. Пример: https://138-249-199-175.sslip.io' };
   const host = new URL(origin).hostname;
   if (trustCert) {
     const ce = lastCertErrors.get(host);
