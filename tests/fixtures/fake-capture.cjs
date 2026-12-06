@@ -39,6 +39,38 @@ if (argv.includes('--keys')) {
   process.stdin.on('end', () => { log('exit keys'); process.exit(0); });
   return;
 }
+// --input [--monitor …|--hwnd N] [--protect-pid P]: Remote Play — "READY gamepad=1" (SOZVON_CAPTURE_FAKE_GAMEPAD=0 —
+//   "READY gamepad=0 reason=no-vigem", как без драйвера ViGEmBus). Строка "start <аргументы>" и затем КАЖДАЯ строка
+//   stdin дописываются в файл SOZVON_FAKE_INPUT_LOG; первое "p SLOT …" слота — "pad SLOT ok"; конец stdin — "exit".
+//   SOZVON_CAPTURE_FAKE_INPUT=crash — на первой строке "k … d" выход с кодом 1 (один раз: проверка перезапуска).
+if (argv.includes('--input')) {
+  const inLog = process.env.SOZVON_FAKE_INPUT_LOG;
+  const put = (s) => { if (inLog) fs.appendFileSync(inLog, `${s}\n`); };
+  const gamepad = process.env.SOZVON_CAPTURE_FAKE_GAMEPAD !== '0';
+  const crashMark = inLog && process.env.SOZVON_CAPTURE_FAKE_INPUT === 'crash' ? `${inLog}.crashed` : null;
+  put(`start ${argv.join(' ')}`);
+  log(`input-start ${argv.join(' ')}`);
+  process.stdout.write(gamepad ? 'READY gamepad=1\n' : 'READY gamepad=0 reason=no-vigem\n');
+  const plugged = new Set();
+  let ib = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    ib += d;
+    let i;
+    while ((i = ib.indexOf('\n')) >= 0) {
+      const line = ib.slice(0, i).replace(/\r$/, '');
+      ib = ib.slice(i + 1);
+      put(line);
+      let m;
+      if (gamepad && (m = /^p ([0-3]) /.exec(line)) && !plugged.has(m[1])) { plugged.add(m[1]); process.stdout.write(`pad ${m[1]} ok\n`); }
+      if ((m = /^unplug ([0-3])$/.exec(line))) plugged.delete(m[1]);
+      if (crashMark && /^k \d+ d$/.test(line) && !fs.existsSync(crashMark)) { fs.writeFileSync(crashMark, ''); put('crash'); process.exit(1); }
+    }
+  });
+  process.stdin.on('end', () => { put('exit'); log('exit input'); process.exit(0); });
+  process.stdout.on('error', () => process.exit(0));
+  return;
+}
 // --media: «что играет» — "READY", затем строки {"t":"media","sessions":[…]} (как настоящий помощник: на каждое
 //   изменение и раз в 5 с, пока что-то играет). SOZVON_CAPTURE_FAKE_MEDIA:
 //   путь к JSON-файлу — {sessions:[…]} (текущее состояние; файл перечитывается при изменении — тест управляет им)

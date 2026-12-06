@@ -35,3 +35,42 @@ jobs:
           name: sozvon-capture
           path: desktop/native/capture/build/sozvon-capture.exe
           if-no-files-found: error
+
+  # Геймпады Remote Play: тот же помощник, но с драйвером ViGEmBus (на обычном раннере его нет — там проверяется
+  # «gamepad=0 reason=no-vigem»). Драйвер подписан для настольной Windows и на серверной может не загрузиться —
+  # тогда только заметка; если загрузился — виртуальный геймпад и его состояние (XInput) обязательны.
+  gamepad:
+    needs: capture
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: sozvon-capture
+          path: desktop/native/capture/build
+      - name: Драйвер ViGEmBus
+        id: vigem
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          choco install vigembus -y --no-progress
+          $dev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Virtual Gamepad Emulation Bus*' }
+          $dev | Format-Table -AutoSize Status, Class, FriendlyName, InstanceId
+          $ok = [bool]($dev | Where-Object { $_.Status -eq 'OK' })
+          "present=$($ok.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+      - name: Remote Play с геймпадом
+        if: steps.vigem.outputs.present == 'true'
+        run: node scripts/capture-smoke.cjs
+        env:
+          SMOKE_ONLY: input
+          SMOKE_GAMEPAD: '1'
+      - name: Драйвер не встал
+        if: steps.vigem.outputs.present != 'true'
+        shell: pwsh
+        run: Write-Output '::notice title=ViGEmBus::Драйвер ViGEmBus не загрузился на раннере — виртуальный геймпад здесь не проверен'

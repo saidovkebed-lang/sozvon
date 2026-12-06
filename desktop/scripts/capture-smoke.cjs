@@ -1,6 +1,7 @@
 'use strict';
-// Проверка sozvon-capture.exe на настоящей Windows (CI): кадры в stdout и по HTTP (--listen).
-// Запуск: node scripts/capture-smoke.cjs [путь к exe]
+// Проверка sozvon-capture.exe на настоящей Windows (CI): кадры в stdout и по HTTP (--listen), звук, клавиши рации,
+// медиасессии и ввод Remote Play (--input). Запуск: node scripts/capture-smoke.cjs [путь к exe]
+// SMOKE_ONLY=input — только Remote Play; SMOKE_GAMEPAD=1 — драйвер ViGEmBus установлен, геймпад обязателен.
 const { spawn } = require('node:child_process');
 const http = require('node:http');
 const path = require('node:path');
@@ -189,8 +190,211 @@ function fakeSession() {
   return { stop: () => { try { p.kill(); } catch { /* ignore */ } }, log: () => log };
 }
 
+// Remote Play (--input): READY (на раннере драйвера ViGEmBus нет → "gamepad=0 reason=no-vigem"), курсор после "m" —
+// в нужной точке цели ("pos" = GetCursorPos), клавиши через SendInput доходят до Raw Input (второй помощник --keys):
+// стрелка — с флагом EXTENDEDKEY (иначе Raw Input увидел бы цифру блока VK_NUMPAD8), Win игнорируется, "reset"
+// отпускает удержанное; кнопки/колесо/геймпад/мусор — без падения; конец stdin — выход 0.
+// SMOKE_GAMEPAD=1 — драйвер ViGEmBus установлен: требуется "gamepad=1" и "pad 0 ok" (состояние читается через XInput).
+const lineReader = (stream) => {
+  const st = { text: '', lines: [] };
+  stream.setEncoding('utf8');
+  stream.on('data', (c) => {
+    st.text += c;
+    const parts = st.text.split(/\r?\n/);
+    st.text = parts.pop();
+    st.lines.push(...parts.map((l) => l.trim()).filter(Boolean));
+  });
+  return st;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, ms = 5000) {
+  for (let t = 0; t < ms; t += 50) { const v = fn(); if (v) return v; await sleep(50); }
+  return fn();
+}
+
+function xinputState(index) {
+  // XInputGetState через PowerShell (P/Invoke xinput1_4.dll): "pkt buttons lt rt lx ly rx ry" или ошибка
+  const ps = [
+    "Add-Type -TypeDefinition @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class XI {',
+    '  [StructLayout(LayoutKind.Sequential)] public struct S { public uint pkt; public ushort b; public byte lt; public byte rt; public short lx; public short ly; public short rx; public short ry; }',
+    '  [DllImport("xinput1_4.dll")] public static extern uint XInputGetState(uint i, out S s);',
+    '}',
+    "'@",
+    '$s = New-Object XI+S',
+    `$r = [XI]::XInputGetState(${index}, [ref]$s)`,
+    'if ($r -ne 0) { Write-Output "ERR $r" } else { Write-Output ("OK " + $s.b + " " + $s.lt + " " + $s.rt + " " + $s.lx + " " + $s.ly + " " + $s.rx + " " + $s.ry) }',
+  ].join('\r\n');
+  return new Promise((resolve) => {
+    const p = spawn('powershell', ['-NoProfile', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (c) => { out += c; });
+    p.stderr.on('data', (c) => { out += c; });
+    p.on('exit', () => resolve(out.trim()));
+    p.on('error', (e) => resolve(String(e)));
+  });
+}
+
+async function runInput({ gamepad = false } = {}) {
+  const r = { ok: true, notes: [] };
+  const fail = (m) => { r.ok = false; r.notes.push(`ОШИБКА: ${m}`); };
+  const note = (m) => r.notes.push(m);
+  // 65 A, 38 стрелка вверх, 104 цифра 8 блока (стрелка без EXTENDEDKEY), 160 левый Shift, 91 Win
+  const keys = spawn(EXE, ['--keys', '--watch', '65,38,104,160,91']);
+  const kout = lineReader(keys.stdout);
+  const p = spawn(EXE, ['--input', '--monitor', '100,100,400,300']);
+  const out = lineReader(p.stdout);
+  let err = '';
+  p.stderr.on('data', (c) => { err += c; });
+  const exited = new Promise((resolve) => p.on('exit', resolve));
+  const cmd = (l) => p.stdin.write(`${l}\n`);
+  const pos = async () => {
+    const n = out.lines.filter((l) => l.startsWith('pos ')).length;
+    cmd('pos');
+    const got = await waitFor(() => out.lines.filter((l) => l.startsWith('pos '))[n], 3000);
+    if (!got) return null;
+    const [, x, y] = got.split(' ').map(Number);
+    return { x, y };
+  };
+  await waitFor(() => out.lines[0] && kout.lines[0], 8000);
+  r.ready = out.lines[0] || '(нет)';
+  if (!/^READY gamepad=(1|0 reason=(no-vigem|error))$/.test(r.ready)) fail(`первая строка ${JSON.stringify(r.ready)}`);
+  if (gamepad && r.ready !== 'READY gamepad=1') fail('ожидался ViGEmBus (SMOKE_GAMEPAD=1)');
+
+  // абсолютная мышь: цель 100,100 400x300 → центр (300,250), углы (100,100) и (499,399); затем цель 0,0 200x200
+  const expectPos = [];
+  for (const [line, x, y] of [['m 32768 32768', 300, 250], ['m 0 0', 100, 100], ['m 65535 65535', 499, 399]]) {
+    cmd(line);
+    expectPos.push([line, x, y, await pos()]);
+  }
+  cmd('target monitor 0,0,200,200');
+  cmd('m 32768 32768');
+  expectPos.push(['target 0,0,200,200 + m 32768 32768', 100, 100, await pos()]);
+  // курсор не двигается вовсе (нет интерактивного рабочего стола) — точность не проверить
+  const moved = new Set(expectPos.map(([, , , q]) => (q ? `${q.x},${q.y}` : '?'))).size > 1;
+  for (const [line, x, y, q] of expectPos) {
+    const good = q && Math.abs(q.x - x) <= 2 && Math.abs(q.y - y) <= 2;
+    note(`${line} → курсор ${q ? `${q.x},${q.y}` : '?'} (ожидалось ${x},${y})${good ? '' : ' ✗'}`);
+    if (moved && !good) fail(`курсор не там после «${line}»`);
+  }
+  if (!moved) note('(курсор не двигается — у раннера нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+  const before = await pos();
+  cmd('r 40 -20');
+  const after = await pos();
+  note(`r 40 -20 → ${before ? `${before.x},${before.y}` : '?'} → ${after ? `${after.x},${after.y}` : '?'} (с «повышенной точностью» Windows сдвиг может отличаться)`);
+  if (moved && before && after && after.x <= before.x) fail('относительное движение не сдвинуло курсор');
+
+  // клавиатура: SendInput скан-кодами → Raw Input второго помощника
+  for (const l of ['k 160 d', 'k 160 u', 'k 38 d', 'k 38 u', 'k 91 d', 'k 91 u', 'k 65 d']) cmd(l);
+  await waitFor(() => kout.lines.includes('d 65'), 3000);
+  cmd('reset'); // A удерживается — reset должен отпустить
+  await waitFor(() => kout.lines.includes('u 65'), 3000);
+  const kl = kout.lines.slice(1);
+  r.keys = kl.join(', ') || '(ничего)';
+  if (kl.length) {
+    for (const k of ['d 160', 'u 160', 'd 38', 'u 38', 'd 65', 'u 65']) if (!kl.includes(k)) fail(`Raw Input не увидел «${k}»`);
+    if (kl.some((l) => / 104$/.test(l))) fail('стрелка пришла как цифра блока (нет EXTENDEDKEY)');
+    if (kl.some((l) => / 91$/.test(l))) fail('клавиша Win не должна передаваться');
+  } else {
+    note('(Raw Input ничего не увидел — нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+  }
+
+  // кнопки (без правой — контекстное меню), колесо, геймпад, мусор — без падения
+  for (const l of ['b 1 d', 'b 1 u', 'b 3 d', 'b 3 u', 'b 4 d', 'b 4 u', 'w 120 0', 'w -120 0', 'w 0 120',
+    'p 0 4097 200 10 32767 -32768 100 -100', 'zzz', 'k', 'k x d', 'b 9 d', 'p 9 1 1 1 1 1 1 1', 'target monitor 0,0,0,0',
+    'target hwnd 0', 'x'.repeat(500), 'm 99999999999999999999 -5']) cmd(l);
+  if (r.ready === 'READY gamepad=1') {
+    const pad = await waitFor(() => out.lines.find((l) => /^pad 0 /.test(l)), 8000);
+    note(`геймпад: ${pad || 'нет ответа'}`);
+    if (pad !== 'pad 0 ok') fail('виртуальный геймпад не подключился');
+    else {
+      await sleep(500);
+      const xs = [];
+      for (let i = 0; i < 4; i++) xs.push(`${i}: ${await xinputState(i)}`);
+      note(`XInput: ${xs.join(' | ')}`);
+      if (!xs.some((s) => / OK 4097 200 10 32767 -32768 100 -100$/.test(s))) fail('XInput не видит состояние виртуального геймпада');
+      cmd('reset');
+      await sleep(500);
+      const xs2 = [];
+      for (let i = 0; i < 4; i++) xs2.push(`${i}: ${await xinputState(i)}`);
+      note(`XInput после reset: ${xs2.join(' | ')}`);
+      if (!xs2.some((s) => / OK 0 0 0 0 0 0 0$/.test(s))) fail('reset не вернул геймпад в нейтраль');
+    }
+  }
+  const alive = await pos();
+  if (!alive) fail('помощник не отвечает после мусорных строк');
+  p.stdin.end();
+  const kill = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } }, 10000);
+  r.code = await exited;
+  clearTimeout(kill);
+  if (r.code !== 0) fail(`код выхода ${r.code}`);
+  keys.stdin.end();
+  r.err = err;
+  return r;
+}
+
+// Окно самой Astra (--protect-pid) гостю недоступно: форма PowerShell на переднем плане, её процесс защищён —
+// нажатие не должно дойти (Raw Input второго помощника его не видит). Если форма не вышла на передний план — заметка.
+async function runProtect() {
+  const ps1 = path.join(require('node:os').tmpdir(), `astra-protect-${process.pid}.ps1`);
+  require('node:fs').writeFileSync(ps1, '﻿' + [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    "Add-Type -TypeDefinition @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class W { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }',
+    "'@",
+    '$f = New-Object System.Windows.Forms.Form',
+    "$f.Text = 'Astra smoke'; $f.TopMost = $true; $f.StartPosition = 'Manual'",
+    '$f.Location = New-Object System.Drawing.Point(600, 400); $f.Size = New-Object System.Drawing.Size(300, 200)',
+    '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 300',
+    '$t.Add_Tick({ [W]::SetForegroundWindow($f.Handle) | Out-Null; [Console]::Out.WriteLine("FG " + ([W]::GetForegroundWindow() -eq $f.Handle) + " " + $PID); [Console]::Out.Flush() })',
+    '$f.Add_Shown({ $f.Activate(); $t.Start() })',
+    '$q = New-Object System.Windows.Forms.Timer; $q.Interval = 20000; $q.Add_Tick({ $f.Close() }); $q.Start()',
+    '[System.Windows.Forms.Application]::Run($f)',
+  ].join('\r\n'), 'utf8');
+  const form = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const fo = lineReader(form.stdout);
+  const fg = await waitFor(() => fo.lines.find((l) => l.startsWith('FG True ')), 15000);
+  if (!fg) {
+    try { form.kill(); } catch { /* ignore */ }
+    return { ok: true, note: `(форма не вышла на передний план: ${fo.lines.slice(-1)[0] || 'нет вывода'} — защита окна не проверена)` };
+  }
+  const pid = fg.split(' ')[2];
+  const keys = spawn(EXE, ['--keys', '--watch', '65']);
+  const kout = lineReader(keys.stdout);
+  const p = spawn(EXE, ['--input', '--monitor', '600,400,300,200', '--protect-pid', pid]);
+  const out = lineReader(p.stdout);
+  let err = '';
+  p.stderr.on('data', (c) => { err += c; });
+  await waitFor(() => out.lines[0] && kout.lines[0], 8000);
+  for (const l of ['k 65 d', 'k 65 u', 'm 32768 32768', 'w 0 120']) p.stdin.write(`${l}\n`);
+  await sleep(1500);
+  p.stdin.end();
+  const code = await new Promise((resolve) => p.on('exit', resolve));
+  keys.stdin.end();
+  try { form.kill(); } catch { /* ignore */ }
+  const seen = kout.lines.slice(1);
+  const ok = code === 0 && !seen.includes('d 65');
+  return { ok, note: `форма ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; код ${code}; ${err.trim().split('\n').filter((l) => /Astra|ввод/.test(l)).join(' / ')}` };
+}
+
 (async () => {
   let ok = true;
+  {
+    const r = await runInput({ gamepad: process.env.SMOKE_GAMEPAD === '1' });
+    console.log(`== input: ${r.ready}, код ${r.code}, Raw Input: ${r.keys}`);
+    for (const n of r.notes) console.log(`   ${n}`);
+    console.log(r.err.trim().split('\n').map((l) => `   ${l}`).join('\n'));
+    if (!r.ok) ok = false;
+    const pr = await runProtect();
+    console.log(`== input --protect-pid: ${pr.ok ? 'ok' : 'FAIL'} ${pr.note}`);
+    if (!pr.ok) ok = false;
+    if (process.env.SMOKE_ONLY === 'input') {
+      console.log(ok ? 'CAPTURE SMOKE: OK' : 'CAPTURE SMOKE: FAIL');
+      process.exit(ok ? 0 : 1);
+    }
+  }
   {
     const sess = fakeSession();
     // ждём, пока PowerShell поднимет сессию (на раннере — до десятка секунд)
