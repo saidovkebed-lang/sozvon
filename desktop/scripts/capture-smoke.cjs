@@ -2,7 +2,8 @@
 // Проверка sozvon-capture.exe на настоящей Windows (CI): кадры в stdout и по HTTP (--listen), звук, клавиши рации,
 // медиасессии и ввод Remote Play (--input). Запуск: node scripts/capture-smoke.cjs [путь к exe]
 // SMOKE_ONLY=input — только Remote Play; SMOKE_GAMEPAD=1 — драйвер ViGEmBus установлен, геймпад обязателен;
-// SMOKE_ONLY=vigem-open | vigem-plug — по шагам: только шина ViGEmBus / плюс подключение одного геймпада.
+// SMOKE_ONLY=vigem-open | vigem-plug — по шагам: только шина ViGEmBus / плюс подключение одного геймпада
+// (SMOKE_XUSB=false — драйвера Xbox 360 в системе нет: ожидается честный отказ "pad 0 fail" без зависания).
 const { spawn } = require('node:child_process');
 const http = require('node:http');
 const path = require('node:path');
@@ -269,11 +270,16 @@ async function runVigem({ plug }) {
   say(`первая строка: ${ready}`);
   let ok = ready === 'READY gamepad=1';
   if (ok && plug) {
+    // SMOKE_XUSB=false — в системе нет функционального драйвера Xbox 360 (xusb22.sys; на Windows Server его нет):
+    // шина примет подключение, но геймпад не «оживёт» — ждём честный "pad 0 fail" без зависания, помощник жив
+    const noXusb = process.env.SMOKE_XUSB === 'false';
     try { p.stdin.write('p 0 1 0 0 0 0 0 0\n'); } catch { /* вышел */ }
     const pad = await waitFor(() => out.lines.find((l) => /^pad 0 /.test(l)), 20000);
-    say(`геймпад: ${pad || 'нет ответа за 20 с'}`);
-    if (pad !== 'pad 0 ok') ok = false;
-    else await sleep(2000);
+    say(`геймпад: ${pad || 'нет ответа за 20 с'}${noXusb ? ' (драйвера Xbox 360 нет — ожидается fail)' : ''}`);
+    if (pad !== (noXusb ? 'pad 0 fail' : 'pad 0 ok')) ok = false;
+    else await sleep(noXusb ? 200 : 2000);
+    try { p.stdin.write('pos\n'); } catch { /* вышел */ }
+    if (!(await waitFor(() => out.lines.find((l) => l.startsWith('pos ')), 3000))) { say('помощник не отвечает после подключения'); ok = false; }
   }
   const code = await finish(p, closed);
   for (const l of errOut.lines) say(`[помощник] ${l}`);
@@ -330,7 +336,7 @@ function sandboxForm(x, y, w, h) {
   const ps1 = path.join(require('node:os').tmpdir(), `astra-form-${process.pid}-${x}-${y}.ps1`);
   require('node:fs').writeFileSync(ps1, '﻿' + [
     'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
-    "Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'",
+    "Add-Type -WarningAction SilentlyContinue -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'",
     FORM_CS.trim(),
     "'@",
     `[System.Windows.Forms.Application]::Run((New-Object SmokeForm -ArgumentList ${x}, ${y}, ${w}, ${h}))`,
