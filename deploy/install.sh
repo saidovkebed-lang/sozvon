@@ -662,10 +662,18 @@ setup_nginx_and_cert() {
   fi
 
   if [ "$CERT_OK" = 1 ]; then
+    # Общий порт 443 с VPN (deploy/tls-share.sh): сайт — внутри сервера, 443 у nginx stream
+    local listen443="443 ssl http2" realip=""
+    if [ "$(env_get TLS_SHARE)" = 1 ]; then
+      bash "$APP_DIR/deploy/tls-share.sh" apply || warn "tls-share apply: ошибка (sudo bash $APP_DIR/deploy/tls-share.sh status)"
+      listen443="127.0.0.1:8443 ssl http2 proxy_protocol"
+      l443=""
+      realip="    set_real_ip_from 127.0.0.1; real_ip_header proxy_protocol;"
+    fi
     render "$APP_DIR/deploy/templates/nginx.conf" "$NGINX_SITE" 0644 root:root \
       "DOMAIN=$DOMAIN" "ACME_ROOT=$ACME_ROOT" "APP_PORT=$APP_PORT" \
       "SSL_CERT=$CERT_LINEAGE/fullchain.pem" "SSL_KEY=$CERT_LINEAGE/privkey.pem" \
-      "LISTEN6_80=$l80" "LISTEN6_443=$l443"
+      "LISTEN6_80=$l80" "LISTEN6_443=$l443" "LISTEN_443=$listen443" "REALIP=$realip"
     nginx_apply
     RENEWED_LINEAGE=$CERT_LINEAGE "$CERTBOT_HOOK"
     ok "nginx: https://$DOMAIN → 127.0.0.1:$APP_PORT"

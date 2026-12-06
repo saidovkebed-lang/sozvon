@@ -21,7 +21,7 @@ ACME_ROOT=/var/www/letsencrypt
 BRANCH="${SOZVON_BRANCH:-main}"
 NPM_REGISTRY_MAIN=https://registry.npmjs.org/
 NPM_REGISTRY_MIRROR=https://registry.npmmirror.com/
-MODE="${1:-}"   # пусто — полное обновление; --after-fetch — этап 2; --post-npm — вызов из npm (мост со старым update.sh)
+MODE="${1:-}"   # пусто — полное обновление; --after-fetch — этап 2; --post-npm — вызов из npm (мост со старым update.sh); --nginx — только конфиг nginx
 
 die() { printf '\n✗ ОШИБКА: %s\n' "$*" >&2; exit 1; }
 ok() { printf '  ✓ %s\n' "$*"; }
@@ -93,6 +93,56 @@ render_unit() {
   mv -f "$tmp" "$dest"
   return 0
 }
+
+# nginx: перерисовать конфиг из шаблона (новый лимит загрузки и т.п.), домен и сертификат — прежние
+nginx_rerender() {
+  [ -f "$NGINX_SITE" ] && have nginx || return 0
+  local cert key domain port l80="" l443="" backup
+  cert=$(sed -n 's/^[[:space:]]*ssl_certificate[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
+  key=$(sed -n 's/^[[:space:]]*ssl_certificate_key[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
+  if [ -z "$cert" ] || [ -z "$key" ]; then
+    warn "nginx: в $NGINX_SITE нет HTTPS (сертификат ещё не получен) — пропускаю; запустите deploy/install.sh"
+    return 0
+  fi
+  domain=$(env_get SOZVON_DOMAIN)
+  [ -n "$domain" ] || domain=$(sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
+  port=$(env_get PORT)
+  if [ -f /proc/net/if_inet6 ]; then
+    l80="    listen [::]:80;"
+    l443="    listen [::]:443 ssl http2;"
+  fi
+  # Общий порт 443 с VPN (deploy/tls-share.sh): сайт — внутри сервера, 443 у nginx stream
+  local listen443="443 ssl http2" realip=""
+  if [ "$(env_get TLS_SHARE)" = 1 ] && [ -f "$APP_DIR/deploy/tls-share.sh" ]; then
+    bash "$APP_DIR/deploy/tls-share.sh" apply || warn "tls-share apply: ошибка (sudo bash $APP_DIR/deploy/tls-share.sh status)"
+    listen443="127.0.0.1:${TLS_SHARE_SITE_PORT:-8443} ssl http2 proxy_protocol"
+    l443=""
+    realip="    set_real_ip_from 127.0.0.1; real_ip_header proxy_protocol;"
+  fi
+  backup=$(mktemp /tmp/sozvon-nginx.XXXXXX)
+  cp -p "$NGINX_SITE" "$backup"
+  if render_unit "$APP_DIR/deploy/templates/nginx.conf" "$NGINX_SITE" \
+      "DOMAIN=$domain" "ACME_ROOT=$ACME_ROOT" "APP_PORT=${port:-3000}" \
+      "SSL_CERT=$cert" "SSL_KEY=$key" "LISTEN6_80=$l80" "LISTEN6_443=$l443" \
+      "LISTEN_443=$listen443" "REALIP=$realip"; then
+    if nginx -t -q 2>/dev/null; then
+      if [ "${SOZVON_NGINX_NO_RELOAD:-0}" = 1 ]; then :   # перезапустит вызвавший (tls-share.sh)
+      elif have_systemd; then
+        # порт 443 может быть занят (например VPN до deploy/tls-share.sh on) — обновление Astra не прерываем
+        systemctl reload-or-restart nginx || warn "nginx не запустился: порт 80/443 занят? Проверьте: ss -tlnp | grep -E ':(80|443) '"
+      else nginx -s reload 2>/dev/null || true; fi
+      ok "nginx: конфиг обновлён из шаблона ($(grep -o 'client_max_body_size [^;]*' "$NGINX_SITE"))"
+    else
+      cp -p "$backup" "$NGINX_SITE"
+      warn "nginx -t: новый конфиг с ошибкой — вернул прежний ($(nginx -t 2>&1 | tail -n 1))"
+    fi
+  else
+    ok "nginx: конфиг уже актуален"
+  fi
+  rm -f "$backup"
+}
+# --nginx: только перерисовать конфиг сайта (вызывает deploy/tls-share.sh)
+if [ "$MODE" = --nginx ]; then nginx_rerender; exit 0; fi
 
 ytdlp_on=1
 [ "$(env_get SOZVON_YTDLP)" = 0 ] && ytdlp_on=0
@@ -191,40 +241,6 @@ if have_systemd; then
   fi
 fi
 
-# nginx: перерисовать конфиг из шаблона (новый лимит загрузки и т.п.), домен и сертификат — прежние
-nginx_rerender() {
-  [ -f "$NGINX_SITE" ] && have nginx || return 0
-  local cert key domain port l80="" l443="" backup
-  cert=$(sed -n 's/^[[:space:]]*ssl_certificate[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
-  key=$(sed -n 's/^[[:space:]]*ssl_certificate_key[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
-  if [ -z "$cert" ] || [ -z "$key" ]; then
-    warn "nginx: в $NGINX_SITE нет HTTPS (сертификат ещё не получен) — пропускаю; запустите deploy/install.sh"
-    return 0
-  fi
-  domain=$(env_get SOZVON_DOMAIN)
-  [ -n "$domain" ] || domain=$(sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$NGINX_SITE" | head -n 1)
-  port=$(env_get PORT)
-  if [ -f /proc/net/if_inet6 ]; then
-    l80="    listen [::]:80;"
-    l443="    listen [::]:443 ssl http2;"
-  fi
-  backup=$(mktemp /tmp/sozvon-nginx.XXXXXX)
-  cp -p "$NGINX_SITE" "$backup"
-  if render_unit "$APP_DIR/deploy/templates/nginx.conf" "$NGINX_SITE" \
-      "DOMAIN=$domain" "ACME_ROOT=$ACME_ROOT" "APP_PORT=${port:-3000}" \
-      "SSL_CERT=$cert" "SSL_KEY=$key" "LISTEN6_80=$l80" "LISTEN6_443=$l443"; then
-    if nginx -t -q 2>/dev/null; then
-      if have_systemd; then systemctl reload-or-restart nginx; else nginx -s reload 2>/dev/null || true; fi
-      ok "nginx: конфиг обновлён из шаблона ($(grep -o 'client_max_body_size [^;]*' "$NGINX_SITE"))"
-    else
-      cp -p "$backup" "$NGINX_SITE"
-      warn "nginx -t: новый конфиг с ошибкой — вернул прежний ($(nginx -t 2>&1 | tail -n 1))"
-    fi
-  else
-    ok "nginx: конфиг уже актуален"
-  fi
-  rm -f "$backup"
-}
 nginx_rerender
 
 # Приложение для ПК: свежий релиз с GitHub → $DATA_DIR/downloads (ошибки сети не мешают обновлению)
