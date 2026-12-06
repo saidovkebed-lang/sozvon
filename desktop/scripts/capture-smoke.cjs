@@ -281,10 +281,55 @@ async function runVigem({ plug }) {
   return ok && code === 0;
 }
 
+// Своё окно-«песочница» (PowerShell WinForms, поверх всех, держит передний план): клавиши и кнопки смока попадают в
+// него, а не в окна раннера (средняя кнопка по вкладке терминала закрыла бы его — «runner has received a shutdown
+// signal»). Печатает, что получило: "MD|MU Left|Middle|Right|XButton1|XButton2", "WH дельта", "KD|KU код";
+// каждые 300 мс — "FG True|False PID" (на переднем ли плане).
+function sandboxForm(x, y, w, h) {
+  const ps1 = path.join(require('node:os').tmpdir(), `astra-form-${process.pid}-${x}-${y}.ps1`);
+  const out1 = (expr) => `[Console]::Out.WriteLine(${expr}); [Console]::Out.Flush()`;
+  require('node:fs').writeFileSync(ps1, '﻿' + [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    "Add-Type -TypeDefinition @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class W { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }',
+    "'@",
+    '$f = New-Object System.Windows.Forms.Form',
+    "$f.Text = 'Astra smoke'; $f.TopMost = $true; $f.StartPosition = 'Manual'; $f.FormBorderStyle = 'None'; $f.KeyPreview = $true",
+    `$f.Location = New-Object System.Drawing.Point(${x}, ${y}); $f.Size = New-Object System.Drawing.Size(${w}, ${h})`,
+    `$f.Add_MouseDown({ param($s, $e) ${out1('"MD " + $e.Button')} })`,
+    `$f.Add_MouseUp({ param($s, $e) ${out1('"MU " + $e.Button')} })`,
+    `$f.Add_MouseWheel({ param($s, $e) ${out1('"WH " + $e.Delta')} })`,
+    `$f.Add_KeyDown({ param($s, $e) ${out1('"KD " + [int]$e.KeyCode')} })`,
+    `$f.Add_KeyUp({ param($s, $e) ${out1('"KU " + [int]$e.KeyCode')} })`,
+    '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 300',
+    `$t.Add_Tick({ if ([W]::GetForegroundWindow() -ne $f.Handle) { [W]::SetForegroundWindow($f.Handle) | Out-Null }; ${out1('"FG " + ([W]::GetForegroundWindow() -eq $f.Handle) + " " + $PID')} })`,
+    '$f.Add_Shown({ $f.Activate(); $t.Start() })',
+    '$q = New-Object System.Windows.Forms.Timer; $q.Interval = 90000; $q.Add_Tick({ $f.Close() }); $q.Start()',
+    '[System.Windows.Forms.Application]::Run($f)',
+  ].join('\r\n'), 'utf8');
+  const p = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: ['ignore', 'pipe', 'pipe'] });
+  p.on('error', (e) => say(`(PowerShell: ${e.message})`));
+  const out = lineReader(p.stdout);
+  return {
+    // PID формы, когда она на переднем плане; null — не вышла за 15 с
+    fg: async () => {
+      const l = await waitFor(() => out.lines.find((s) => s.startsWith('FG True ')), 15000);
+      if (!l) say(`(своё окно не вышло на передний план: ${out.lines.slice(-1)[0] || 'нет вывода'})`);
+      return l ? l.split(' ')[2] : null;
+    },
+    events: () => out.lines.filter((l) => !l.startsWith('FG ')),
+    stop: () => { try { p.kill(); } catch { /* ignore */ } },
+  };
+}
+
 async function runInput({ gamepad = false } = {}) {
   console.log('== input (Remote Play)');
   const r = { ok: true };
   const fail = (m) => { r.ok = false; say(`ОШИБКА: ${m}`); };
+  // окно-песочница: 600,400 300x200 (экран раннера 1024x768)
+  const form = sandboxForm(600, 400, 300, 200);
+  const formPid = await form.fg();
   // 65 A, 38 стрелка вверх, 104 цифра 8 блока (стрелка без EXTENDEDKEY), 160 левый Shift, 91 Win
   const keys = spawn(EXE, ['--keys', '--watch', '65,38,104,160,91']);
   const kout = lineReader(keys.stdout);
@@ -311,7 +356,8 @@ async function runInput({ gamepad = false } = {}) {
   if (!/^READY gamepad=(1|0 reason=(no-vigem|error))$/.test(r.ready)) fail(`первая строка ${JSON.stringify(r.ready)}`);
   if (gamepad && r.ready !== 'READY gamepad=1') fail('ожидался ViGEmBus (SMOKE_GAMEPAD=1)');
 
-  // абсолютная мышь: цель 100,100 400x300 → центр (300,250), углы (100,100) и (499,399); затем цель 0,0 200x200
+  // абсолютная мышь (без нажатий): цель 100,100 400x300 → центр (300,250), углы (100,100) и (499,399);
+  // затем цель 0,0 200x200 → центр (100,100)
   const expectPos = [];
   for (const [line, x, y] of [['m 32768 32768', 300, 250], ['m 0 0', 100, 100], ['m 65535 65535', 499, 399]]) {
     cmd(line);
@@ -334,24 +380,42 @@ async function runInput({ gamepad = false } = {}) {
   say(`r 40 -20 → ${before ? `${before.x},${before.y}` : '?'} → ${after ? `${after.x},${after.y}` : '?'} (с «повышенной точностью» Windows сдвиг может отличаться)`);
   if (moved && before && after && after.x <= before.x) fail('относительное движение не сдвинуло курсор');
 
-  // клавиатура: SendInput скан-кодами → Raw Input второго помощника
-  for (const l of ['k 160 d', 'k 160 u', 'k 38 d', 'k 38 u', 'k 91 d', 'k 91 u', 'k 65 d']) cmd(l);
-  await waitFor(() => kout.lines.includes('d 65'), 3000);
-  cmd('reset'); // A удерживается — reset должен отпустить
-  await waitFor(() => kout.lines.includes('u 65'), 3000);
-  const kl = kout.lines.slice(1);
-  say(`Raw Input: ${kl.join(', ') || '(ничего)'}`);
-  if (kl.length) {
-    for (const k of ['d 160', 'u 160', 'd 38', 'u 38', 'd 65', 'u 65']) if (!kl.includes(k)) fail(`Raw Input не увидел «${k}»`);
-    if (kl.some((l) => / 104$/.test(l))) fail('стрелка пришла как цифра блока (нет EXTENDEDKEY)');
-    if (kl.some((l) => / 91$/.test(l))) fail('клавиша Win не должна передаваться');
+  if (formPid) {
+    // клавиатура (передний план — своё окно): SendInput скан-кодами → Raw Input второго помощника
+    for (const l of ['k 160 d', 'k 160 u', 'k 38 d', 'k 38 u', 'k 91 d', 'k 91 u', 'k 65 d']) cmd(l);
+    await waitFor(() => kout.lines.includes('d 65'), 3000);
+    cmd('reset'); // A удерживается — reset должен отпустить
+    await waitFor(() => kout.lines.includes('u 65'), 3000);
+    const kl = kout.lines.slice(1);
+    say(`Raw Input: ${kl.join(', ') || '(ничего)'}`);
+    if (kl.length) {
+      for (const k of ['d 160', 'u 160', 'd 38', 'u 38', 'd 65', 'u 65']) if (!kl.includes(k)) fail(`Raw Input не увидел «${k}»`);
+      if (kl.some((l) => / 104$/.test(l))) fail('стрелка пришла как цифра блока (нет EXTENDEDKEY)');
+      if (kl.some((l) => / 91$/.test(l))) fail('клавиша Win не должна передаваться');
+    } else {
+      say('(Raw Input ничего не увидел — нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+    }
+
+    // кнопки (номера как в DOM) и колесо — над своим окном: цель = окно-песочница, курсор в его центр
+    cmd('target monitor 600,400,300,200');
+    cmd('m 32768 32768');
+    const c = await pos();
+    say(`курсор над своим окном: ${c ? `${c.x},${c.y}` : '?'} (ожидалось 750,500)`);
+    if (moved && !(c && Math.abs(c.x - 750) <= 2 && Math.abs(c.y - 500) <= 2)) fail('курсор не над своим окном');
+    const n0 = form.events().length;
+    for (const l of ['b 0 d', 'b 0 u', 'b 1 d', 'b 1 u', 'b 2 d', 'b 2 u', 'b 3 d', 'b 3 u', 'b 4 d', 'b 4 u', 'w 120 0', 'w -120 0', 'w 0 120']) cmd(l);
+    const want = ['MD Left', 'MU Left', 'MD Middle', 'MU Middle', 'MD Right', 'MU Right', 'MD XButton1', 'MU XButton1',
+      'MD XButton2', 'MU XButton2', 'WH 120', 'WH -120'];
+    await waitFor(() => want.every((w) => form.events().slice(n0).includes(w)), 4000);
+    const ev = form.events().slice(n0);
+    say(`своё окно получило: ${ev.join(', ') || '(ничего)'}`);
+    if (moved) for (const w of want) if (!ev.includes(w)) fail(`окно не получило «${w}»`);
   } else {
-    say('(Raw Input ничего не увидел — нет интерактивного рабочего стола? проверено только, что помощник не падает)');
+    say('(клавиатура и кнопки не проверены: без своего окна на переднем плане ввод ушёл бы в окна раннера)');
   }
 
-  // кнопки (без правой — контекстное меню), колесо, мусор — без падения
-  for (const l of ['b 1 d', 'b 1 u', 'b 3 d', 'b 3 u', 'b 4 d', 'b 4 u', 'w 120 0', 'w -120 0', 'w 0 120',
-    'zzz', 'k', 'k x d', 'b 9 d', 'p 9 1 1 1 1 1 1 1', 'target monitor 0,0,0,0', 'target hwnd 0', 'x'.repeat(500),
+  // мусор — без падения (цель — своё окно: сдвиг курсора от "m" безвреден)
+  for (const l of ['zzz', 'k', 'k x d', 'b 9 d', 'p 9 1 1 1 1 1 1 1', 'target monitor 0,0,0,0', 'target hwnd 0', 'x'.repeat(500),
     'm 99999999999999999999 -5']) cmd(l);
   if (!(await pos())) fail('помощник не отвечает после мусорных строк');
   flushErr();
@@ -387,39 +451,21 @@ async function runInput({ gamepad = false } = {}) {
   say(`код выхода ${r.code === null ? '— не завершился за 15 с' : r.code}`);
   if (r.code !== 0) fail('помощник не вышел с кодом 0 по концу stdin');
   await finish(keys, keysClosed);
+  form.stop();
   return r;
 }
 
-// Окно самой Astra (--protect-pid) гостю недоступно: форма PowerShell на переднем плане, её процесс защищён —
-// нажатие не должно дойти (Raw Input второго помощника его не видит). Если форма не вышла на передний план — заметка.
+// Окно самой Astra (--protect-pid) гостю недоступно: своё окно на переднем плане, его процесс «защищён» —
+// нажатия клавиши и кнопки, колесо не должны дойти ни до окна, ни до Raw Input. Не вышло на передний план — заметка.
 async function runProtect() {
   console.log('== input --protect-pid');
-  const ps1 = path.join(require('node:os').tmpdir(), `astra-protect-${process.pid}.ps1`);
-  require('node:fs').writeFileSync(ps1, '﻿' + [
-    'Add-Type -AssemblyName System.Windows.Forms',
-    "Add-Type -TypeDefinition @'",
-    'using System; using System.Runtime.InteropServices;',
-    'public static class W { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }',
-    "'@",
-    '$f = New-Object System.Windows.Forms.Form',
-    "$f.Text = 'Astra smoke'; $f.TopMost = $true; $f.StartPosition = 'Manual'",
-    '$f.Location = New-Object System.Drawing.Point(600, 400); $f.Size = New-Object System.Drawing.Size(300, 200)',
-    '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 300',
-    '$t.Add_Tick({ [W]::SetForegroundWindow($f.Handle) | Out-Null; [Console]::Out.WriteLine("FG " + ([W]::GetForegroundWindow() -eq $f.Handle) + " " + $PID); [Console]::Out.Flush() })',
-    '$f.Add_Shown({ $f.Activate(); $t.Start() })',
-    '$q = New-Object System.Windows.Forms.Timer; $q.Interval = 20000; $q.Add_Tick({ $f.Close() }); $q.Start()',
-    '[System.Windows.Forms.Application]::Run($f)',
-  ].join('\r\n'), 'utf8');
-  const form = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: ['ignore', 'pipe', 'pipe'] });
-  form.on('error', (e) => say(`(PowerShell: ${e.message})`));
-  const fo = lineReader(form.stdout);
-  const fg = await waitFor(() => fo.lines.find((l) => l.startsWith('FG True ')), 15000);
-  if (!fg) {
-    try { form.kill(); } catch { /* ignore */ }
-    say(`(форма не вышла на передний план: ${fo.lines.slice(-1)[0] || 'нет вывода'} — защита окна не проверена)`);
+  const form = sandboxForm(600, 400, 300, 200);
+  const pid = await form.fg();
+  if (!pid) {
+    form.stop();
+    say('(защита окна не проверена)');
     return { ok: true };
   }
-  const pid = fg.split(' ')[2];
   const keys = spawn(EXE, ['--keys', '--watch', '65']);
   const kout = lineReader(keys.stdout);
   const keysClosed = new Promise((resolve) => keys.on('close', resolve));
@@ -428,16 +474,17 @@ async function runProtect() {
   const errOut = lineReader(p.stderr);
   const closed = new Promise((resolve) => p.on('close', resolve));
   await waitFor(() => out.lines[0] && kout.lines[0], 8000);
-  for (const l of ['k 65 d', 'k 65 u', 'm 32768 32768', 'w 0 120']) { try { p.stdin.write(`${l}\n`); } catch { /* вышел */ } }
+  for (const l of ['m 32768 32768', 'k 65 d', 'k 65 u', 'b 0 d', 'b 0 u', 'w 120 0']) { try { p.stdin.write(`${l}\n`); } catch { /* вышел */ } }
   await sleep(1500);
   const code = await finish(p, closed);
   await finish(keys, keysClosed);
-  try { form.kill(); } catch { /* ignore */ }
+  form.stop();
   const seen = kout.lines.slice(1);
+  const ev = form.events();
   for (const l of errOut.lines) say(`[помощник] ${l}`);
-  say(`форма ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; код ${code}`);
-  const ok = code === 0 && !seen.includes('d 65');
-  if (!ok) say('ОШИБКА: нажатие дошло до защищённого окна или помощник не завершился');
+  say(`окно ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; окно получило ${ev.join(', ') || 'ничего'}; код ${code}`);
+  const ok = code === 0 && !seen.includes('d 65') && !ev.some((e) => /^(MD |WH |KD 65)/.test(e));
+  if (!ok) say('ОШИБКА: ввод дошёл до защищённого окна или помощник не завершился');
   return { ok };
 }
 
