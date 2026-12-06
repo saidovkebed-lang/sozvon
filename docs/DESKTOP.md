@@ -315,8 +315,13 @@ xvfb-run -a node scripts/smoke.mjs dist/linux-unpacked/sozvon --server=http://lo
 Проверка: `tests/v26-remote-input.spec.js` (Electron под Xvfb, подделка `tests/fixtures/fake-capture.cjs --input`
 пишет полученные строки в `SOZVON_FAKE_INPUT_LOG`; `SOZVON_CAPTURE_FAKE_GAMEPAD=0` — «нет драйвера»,
 `SOZVON_CAPTURE_FAKE_INPUT=crash` — падение). На Windows — `desktop/scripts/capture-smoke.cjs` в workflow
-`native-check`: курсор после `m` (`pos` = GetCursorPos), клавиши через Raw Input второго помощника, защита окна
-`--protect-pid`; отдельная задача ставит ViGEmBus и проверяет геймпад через XInput, если драйвер загрузился.
+`native-check`: курсор после `m` (`pos` = GetCursorPos), клавиши через Raw Input второго помощника, кнопки и колесо —
+в своё окно смока (WinForms поверх всех; колесо — по низкоуровневому хуку мыши), защита окна `--protect-pid`.
+Клавиши и кнопки смок шлёт только в своё окно: нажатие средней кнопкой по вкладке терминала раннера закрывает её,
+и раннер завершается. Отдельная задача `gamepad` ставит ViGEmBus и проверяет по шагам: шину и версию, подключение
+геймпада, а состояние в XInput — если в системе есть драйвер Xbox 360 (`xusb22.sys`). На Windows Server (раннер
+GitHub) его нет: устройство `USB\VID_045E&PID_028E` создаётся, но не стартует (WAIT_DEVICE_READY → ошибка 483), и
+проверяется честный отказ `pad 0 fail` без зависания. На обычной Windows 10/11 драйвер встроен.
 
 ### Рация и игры с античитом
 
