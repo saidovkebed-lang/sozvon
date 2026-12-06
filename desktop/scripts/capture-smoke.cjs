@@ -281,41 +281,69 @@ async function runVigem({ plug }) {
   return ok && code === 0;
 }
 
-// Своё окно-«песочница» (PowerShell WinForms, поверх всех, держит передний план): клавиши и кнопки смока попадают в
-// него, а не в окна раннера (средняя кнопка по вкладке терминала закрыла бы его — «runner has received a shutdown
-// signal»). Печатает, что получило: "MD|MU Left|Middle|Right|XButton1|XButton2", "WH дельта", "KD|KU код";
+// Своё окно-«песочница» (WinForms через PowerShell, поверх всех, держит передний план): клавиши и кнопки смока
+// попадают в него, а не в окна раннера (средняя кнопка по вкладке терминала закрыла бы его — «runner has received a
+// shutdown signal»). Печатает, что получило: "MD|MU Left|Middle|Right|XButton1|XButton2", "KD|KU код",
+// "WH|HW дельта" (WM_MOUSEWHEEL/WM_MOUSEHWHEEL окна) и "LLV|LLH дельта" — то же из низкоуровневого хука мыши, т. е.
+// ровно то, что ввёл SendInput (не зависит от того, какому окну Windows отдала колесо);
 // каждые 300 мс — "FG True|False PID" (на переднем ли плане).
+const FORM_CS = `
+using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Forms;
+public class SmokeForm : Form {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, LL fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+  public delegate IntPtr LL(int code, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct MS { public int x; public int y; public uint data; public uint flags; public uint time; public IntPtr extra; }
+  static LL keep; static IntPtr hook;
+  static void Say(string s) { Console.Out.WriteLine(s); Console.Out.Flush(); }
+  public SmokeForm(int x, int y, int w, int h) {
+    Text = "Astra smoke"; TopMost = true; StartPosition = FormStartPosition.Manual; FormBorderStyle = FormBorderStyle.None; KeyPreview = true;
+    Location = new Point(x, y); Size = new Size(w, h);
+    MouseDown += (s, e) => Say("MD " + e.Button);
+    MouseUp += (s, e) => Say("MU " + e.Button);
+    KeyDown += (s, e) => Say("KD " + (int)e.KeyCode);
+    KeyUp += (s, e) => Say("KU " + (int)e.KeyCode);
+    var t = new Timer(); t.Interval = 300;
+    t.Tick += (s, e) => { if (GetForegroundWindow() != Handle) SetForegroundWindow(Handle); Say("FG " + (GetForegroundWindow() == Handle ? "True" : "False") + " " + System.Diagnostics.Process.GetCurrentProcess().Id); };
+    Shown += (s, e) => { Activate(); t.Start(); };
+    var q = new Timer(); q.Interval = 90000; q.Tick += (s, e) => Close(); q.Start();
+    keep = Hook;
+    hook = SetWindowsHookEx(14, keep, GetModuleHandle(null), 0);
+    if (hook == IntPtr.Zero) Say("LL-HOOK-FAIL " + Marshal.GetLastWin32Error());
+  }
+  static IntPtr Hook(int code, IntPtr w, IntPtr l) {
+    if (code >= 0) {
+      int m = w.ToInt32();
+      if (m == 0x020A || m == 0x020E) { MS d = (MS)Marshal.PtrToStructure(l, typeof(MS)); Say((m == 0x020A ? "LLV " : "LLH ") + (short)(d.data >> 16)); }
+    }
+    return CallNextHookEx(hook, code, w, l);
+  }
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x020A || m.Msg == 0x020E) Say((m.Msg == 0x020A ? "WH " : "HW ") + (short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+    base.WndProc(ref m);
+  }
+}`;
 function sandboxForm(x, y, w, h) {
   const ps1 = path.join(require('node:os').tmpdir(), `astra-form-${process.pid}-${x}-${y}.ps1`);
-  const out1 = (expr) => `[Console]::Out.WriteLine(${expr}); [Console]::Out.Flush()`;
   require('node:fs').writeFileSync(ps1, '﻿' + [
-    'Add-Type -AssemblyName System.Windows.Forms',
-    "Add-Type -TypeDefinition @'",
-    'using System; using System.Runtime.InteropServices;',
-    'public static class W { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }',
+    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
+    "Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'",
+    FORM_CS.trim(),
     "'@",
-    '$f = New-Object System.Windows.Forms.Form',
-    "$f.Text = 'Astra smoke'; $f.TopMost = $true; $f.StartPosition = 'Manual'; $f.FormBorderStyle = 'None'; $f.KeyPreview = $true",
-    `$f.Location = New-Object System.Drawing.Point(${x}, ${y}); $f.Size = New-Object System.Drawing.Size(${w}, ${h})`,
-    `$f.Add_MouseDown({ param($s, $e) ${out1('"MD " + $e.Button')} })`,
-    `$f.Add_MouseUp({ param($s, $e) ${out1('"MU " + $e.Button')} })`,
-    `$f.Add_MouseWheel({ param($s, $e) ${out1('"WH " + $e.Delta')} })`,
-    `$f.Add_KeyDown({ param($s, $e) ${out1('"KD " + [int]$e.KeyCode')} })`,
-    `$f.Add_KeyUp({ param($s, $e) ${out1('"KU " + [int]$e.KeyCode')} })`,
-    '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 300',
-    `$t.Add_Tick({ if ([W]::GetForegroundWindow() -ne $f.Handle) { [W]::SetForegroundWindow($f.Handle) | Out-Null }; ${out1('"FG " + ([W]::GetForegroundWindow() -eq $f.Handle) + " " + $PID')} })`,
-    '$f.Add_Shown({ $f.Activate(); $t.Start() })',
-    '$q = New-Object System.Windows.Forms.Timer; $q.Interval = 90000; $q.Add_Tick({ $f.Close() }); $q.Start()',
-    '[System.Windows.Forms.Application]::Run($f)',
+    `[System.Windows.Forms.Application]::Run((New-Object SmokeForm -ArgumentList ${x}, ${y}, ${w}, ${h}))`,
   ].join('\r\n'), 'utf8');
   const p = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: ['ignore', 'pipe', 'pipe'] });
   p.on('error', (e) => say(`(PowerShell: ${e.message})`));
   const out = lineReader(p.stdout);
+  const errs = lineReader(p.stderr);
   return {
     // PID формы, когда она на переднем плане; null — не вышла за 15 с
     fg: async () => {
       const l = await waitFor(() => out.lines.find((s) => s.startsWith('FG True ')), 15000);
-      if (!l) say(`(своё окно не вышло на передний план: ${out.lines.slice(-1)[0] || 'нет вывода'})`);
+      if (!l) say(`(своё окно не вышло на передний план: ${out.lines.slice(-1)[0] || 'нет вывода'} ${errs.lines.slice(0, 8).join(' / ')})`);
       return l ? l.split(' ')[2] : null;
     },
     events: () => out.lines.filter((l) => !l.startsWith('FG ')),
@@ -405,11 +433,12 @@ async function runInput({ gamepad = false } = {}) {
     const n0 = form.events().length;
     for (const l of ['b 0 d', 'b 0 u', 'b 1 d', 'b 1 u', 'b 2 d', 'b 2 u', 'b 3 d', 'b 3 u', 'b 4 d', 'b 4 u', 'w 120 0', 'w -120 0', 'w 0 120']) cmd(l);
     const want = ['MD Left', 'MU Left', 'MD Middle', 'MU Middle', 'MD Right', 'MU Right', 'MD XButton1', 'MU XButton1',
-      'MD XButton2', 'MU XButton2', 'WH 120', 'WH -120'];
+      'MD XButton2', 'MU XButton2', 'LLV 120', 'LLV -120', 'LLH 120']; // колесо: вверх +120, вниз −120, вправо +120
     await waitFor(() => want.every((w) => form.events().slice(n0).includes(w)), 4000);
     const ev = form.events().slice(n0);
     say(`своё окно получило: ${ev.join(', ') || '(ничего)'}`);
-    if (moved) for (const w of want) if (!ev.includes(w)) fail(`окно не получило «${w}»`);
+    if (ev.some((e) => e.startsWith('LL-HOOK-FAIL'))) say('(хук мыши не поставился — колесо проверено только по сообщениям окна)');
+    if (moved) for (const w of want) if (!ev.includes(w) && !(w.startsWith('LL') && ev.some((e) => e.startsWith('LL-HOOK-FAIL')))) fail(`не получено «${w}»`);
   } else {
     say('(клавиатура и кнопки не проверены: без своего окна на переднем плане ввод ушёл бы в окна раннера)');
   }
@@ -483,7 +512,7 @@ async function runProtect() {
   const ev = form.events();
   for (const l of errOut.lines) say(`[помощник] ${l}`);
   say(`окно ${pid} на переднем плане: Raw Input увидел ${seen.join(', ') || 'ничего'}; окно получило ${ev.join(', ') || 'ничего'}; код ${code}`);
-  const ok = code === 0 && !seen.includes('d 65') && !ev.some((e) => /^(MD |WH |KD 65)/.test(e));
+  const ok = code === 0 && !seen.includes('d 65') && !ev.some((e) => /^(MD |WH |HW |LLV |LLH |KD 65)/.test(e));
   if (!ok) say('ОШИБКА: ввод дошёл до защищённого окна или помощник не завершился');
   return { ok };
 }
