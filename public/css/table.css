@@ -240,7 +240,7 @@ button.tmap__tool:hover { background: var(--bg-4); color: var(--text); }
 }
 .tmap.is-small .tmap__grid { opacity: 0.6; }
 .tmap__fog { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
-.tmap__fog.is-master { opacity: 0.55; }
+.tmap__fog.is-master { opacity: 0.65; }
 .tmap__tokens { position: absolute; inset: 0; pointer-events: none; }
 .ttoken {
   position: absolute;
