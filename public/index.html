@@ -27,6 +27,8 @@
   <link rel="stylesheet" href="/css/music-extras.css">
   <link rel="stylesheet" href="/css/events.css">
   <link rel="stylesheet" href="/css/remote-play.css">
+  <link rel="stylesheet" href="/css/table.css">
+  <link rel="stylesheet" href="/css/table-pages.css">
 </head>
 <body>
   <!-- ===== Экран входа ===== -->
@@ -276,6 +278,9 @@
           </button>
         </div>
       </section>
+
+      <!-- стол для ролевых игр (голосовой канал с table: true) — строит js/table/view.js -->
+      <section class="tview" id="table-view" aria-label="Стол" hidden></section>
     </main>
 
     <aside class="members" id="members" aria-label="Участники"></aside>
@@ -377,6 +382,7 @@
           <legend class="field__label">Тип канала</legend>
           <label class="radio"><input type="radio" name="type" value="text" checked> <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-hash"/></svg> Текстовый</label>
           <label class="radio"><input type="radio" name="type" value="voice"> <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-volume"/></svg> Голосовой</label>
+          <label class="radio"><input type="radio" name="type" value="table"> <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-d20"/></svg> Стол для ролевых игр</label>
         </fieldset>
         <div class="field">
           <label class="field__label" for="channel-name-input">Название канала</label>

@@ -277,14 +277,17 @@ function renderHeaderAndView() {
   const ch = getChannel();
   const server = getServer();
   const isText = ch?.type === 'text';
+  // стол (голосовой канал с table: true) показывает свой вид; сцена голоса — только на его вкладке «Видео» (table/view.js)
+  const isTable = ch?.type === 'voice' && ch.table === true;
   $('#chat-view').hidden = !isText;
   $('#home-view').hidden = !!server || !!ch?.dm;
-  $('#voice-view').hidden = !(ch?.type === 'voice');
+  $('#voice-view').hidden = !(ch?.type === 'voice') || (isTable && !$('#voice-view').closest('#table-view'));
+  $('#table-view').hidden = !isTable;
   const title = $('#channel-title');
   const iconEl = $('#channel-icon');
-  iconEl.querySelector('use').setAttribute('href', `/assets/icons.svg#${ch?.dm ? 'i-at' : ch?.type === 'voice' ? 'i-volume' : 'i-hash'}`);
+  iconEl.querySelector('use').setAttribute('href', `/assets/icons.svg#${ch?.dm ? 'i-at' : isTable ? 'i-d20' : ch?.type === 'voice' ? 'i-volume' : 'i-hash'}`);
   iconEl.style.display = ch ? '' : 'none';
-  $('#members').hidden = !server;
+  $('#members').hidden = !server || isTable;
   $('#app').classList.toggle('is-home', !server);
   title.textContent = ch ? ch.name : (server ? 'Astra' : 'Личные сообщения');
   $('#channel-topic').textContent = ch?.dm ? `@${ch.user?.username || ''}` : ch ? (server?.name || '') : '';

@@ -771,6 +771,7 @@ export function openChannelSettings(channelId) {
     channelId,
     serverId: s.id,
     name: ch.name,
+    table: ch.table === true, // «Стол для ролевых игр» (только голосовые)
     overwrites: JSON.parse(JSON.stringify(s.channelOverwrites?.[channelId] || {})),
     roleId: s.id,
   };
@@ -856,8 +857,21 @@ function renderChannelPerms() {
     if (chEdit.overwrites[chEdit.roleId]) btn.append(h('span', { class: 'ow-role__mark', 'aria-hidden': 'true' }));
   };
   const curRole = roles.find((r) => r.id === chEdit.roleId);
+  let tableCard = null;
+  if (ch.type === 'voice') {
+    const tableSw = h('input', { type: 'checkbox', class: 'switch', id: 'channel-table-toggle', role: 'switch' });
+    tableSw.checked = chEdit.table;
+    tableCard = h('div', { class: 'setting private-card' + (chEdit.table ? ' is-on' : '') },
+      icon('i-d20', 'private-card__icon'),
+      h('div', { class: 'setting__text' },
+        h('label', { class: 'setting__label', for: 'channel-table-toggle' }, 'Это стол для ролевых игр'),
+        h('p', { class: 'setting__desc' }, 'Кубики, герои, карта и бой для D&D. Голос работает как обычно. Если снять пометку, данные стола сохранятся.')),
+      tableSw);
+    tableSw.addEventListener('change', () => { chEdit.table = tableSw.checked; tableCard.classList.toggle('is-on', tableSw.checked); });
+  }
   body.replaceChildren(
     h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'channel-edit-name' }, 'Название канала'), name),
+    ...(tableCard ? [tableCard] : []),
     h('div', { class: 'setting private-card' + (priv ? ' is-on' : '') },
       icon('i-lock', 'private-card__icon'),
       h('div', { class: 'setting__text' },
@@ -887,11 +901,13 @@ async function saveChannelPerms() {
   try {
     const payload = { channelId: chEdit.channelId, overwrites: chEdit.overwrites };
     if (name !== ch.name) payload.name = name;
+    if (ch.type === 'voice' && chEdit.table !== (ch.table === true)) payload.table = chEdit.table;
     applyServerFromAck(await emitAck('channel:update', payload));
     // оптимистично (сервер пришлёт server:updated)
     if (s) { s.channelOverwrites = { ...(s.channelOverwrites || {}), [chEdit.channelId]: chEdit.overwrites }; }
     if (ch && payload.name) ch.name = name;
-    notify('servers');
+    if (ch && 'table' in payload) ch.table = payload.table;
+    notify('servers', 'nav');
     closeModal(dlgEl);
     toastOk('Настройки канала сохранены');
   } catch (e) { setModalError(dlgEl, e.message); } finally { btn.disabled = false; }

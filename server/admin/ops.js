@@ -16,7 +16,7 @@ export class OpError extends Error {}
 const fail = (m) => { throw new OpError(m); };
 
 export function createAdminOps({
-  io, voice, removeMember, permsChanged, emitServerUpdated, emitToViewers, forgetNotifications, mediaInUse,
+  io, voice, tables = null, removeMember, permsChanged, emitServerUpdated, emitToViewers, forgetNotifications, mediaInUse,
 }) {
   // Заблокированный аккаунт и аккаунт с временным паролем не подключаются (сессии заблокированного удаляются сразу)
   io.use((socket, next) => {
@@ -34,6 +34,7 @@ export function createAdminOps({
     for (const c of serverChannels(server.id)) {
       if (c.type === 'voice') voice.clearChannel(c.id);
       delete db.data.messages[c.id];
+      tables?.dropChannel(c.id); // «Стол» (server/table.js)
     }
     db.data.channels = db.data.channels.filter((c) => c.serverId !== server.id);
     db.data.servers = db.data.servers.filter((s) => s.id !== server.id);
@@ -49,6 +50,7 @@ export function createAdminOps({
       fail('Нельзя удалить последний текстовый канал');
     }
     if (channel.type === 'voice') voice.clearChannel(channel.id);
+    tables?.dropChannel(channel.id);
     delete db.data.messages[channel.id];
     delete server.channelOverwrites?.[channel.id];
     dropNotifications((n) => n.channelId === channel.id);
