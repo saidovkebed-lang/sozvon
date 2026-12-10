@@ -543,9 +543,10 @@ button:focus-visible.tp-stat, button:focus-visible.tp-skill, .tp-page button:foc
 .tp-enemy__tools { display: inline-flex; gap: 0; margin-left: auto; }
 .tp-enemy__top { flex-wrap: nowrap; }
 .tp-enemy__hp { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tp-enemy__hp .tp-hpbar { flex: 1 1 80px; height: 6px; }
-.tp-enemy__hptext { font-size: var(--fs-sm); min-width: 56px; text-align: right; }
-.tp-enemy__hp .tp-hp__amount { flex: 0 0 64px; width: 64px; min-height: 36px; }
+.tp-enemy__hp .tp-hpbar { flex: 1 1 60px; height: 6px; }
+.tp-enemy__hptext { font-size: var(--fs-sm); min-width: 40px; text-align: right; white-space: nowrap; }
+.tp-enemy__hp .tp-hp__amount { flex: 0 0 52px; width: 52px; min-height: 36px; padding: 6px 4px; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+.tp-enemy__hp .tp-hp__amount::-webkit-inner-spin-button, .tp-enemy__hp .tp-hp__amount::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .tp-enemy__atk { line-height: var(--lh); }
 .tp-enemy__note { color: var(--text-message); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tp-enemy__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

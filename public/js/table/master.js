@@ -378,8 +378,8 @@ export function mount(container, ctx) {
     const mine = (v.state.rolls || []).filter((r) => r.hidden && r.by === myId() && r.total != null);
     const seen = new Set();
     const list = [...v.hidden, ...mine].filter((r) => (seen.has(r.id) ? false : seen.add(r.id))).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 4);
-    const expr = input({ maxlength: 60, value: v.expr, 'aria-label': 'Выражение кубиков', placeholder: '1d20+3', dataset: { fk: 'roll-expr' }, oninput: (e) => { v.expr = e.target.value; } });
-    const label = input({ maxlength: 60, value: v.label, 'aria-label': 'Что бросаем', placeholder: 'Внимательность гоблина', dataset: { fk: 'roll-label' }, oninput: (e) => { v.label = e.target.value; } });
+    const expr = input({ maxlength: 60, value: v.expr, placeholder: '1d20+3', dataset: { fk: 'roll-expr' }, oninput: (e) => { v.expr = e.target.value; } });
+    const label = input({ maxlength: 60, value: v.label, placeholder: 'Внимательность гоблина', dataset: { fk: 'roll-label' }, oninput: (e) => { v.label = e.target.value; } });
     const go = () => { if (!v.expr.trim()) { expr.focus(); return; } hiddenRoll(v.expr.trim(), v.label.trim()); };
     for (const el of [expr, label]) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
     keepFocus(rollBox, () => rollBox.replaceChildren(card('Скрытый бросок', { cls: 'tp-hidden-roll' },
@@ -389,7 +389,7 @@ export function mount(container, ctx) {
         onclick: () => { v.expr = `1d${d}`; hiddenRoll(v.expr, v.label.trim()); },
       }, `d${d}`))),
       h('div', { class: 'tp-hidden-roll__form' },
-        field('Что бросаем', label, { optional: true }),
+        field('Что бросаем', label),
         field('Кубики', expr),
         h('button', { type: 'button', class: 'btn btn--primary', dataset: { hiddenRoll: '1', fk: 'roll-go' }, onclick: go }, icon('i-d20', 'icon--sm'), 'Бросить скрыто')),
       list.length ? h('ul', { class: 'tp-hidden-roll__list' }, list.map((r) => h('li', { class: 'tp-hidden-roll__item', dataset: { rollId: r.id } },
