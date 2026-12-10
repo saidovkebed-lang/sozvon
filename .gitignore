@@ -13,4 +13,6 @@ tests/screens-v2/
 tests/screens-qa/v2/
 tests/screens-v3/
 tests/screens-qa/v3/
+tests/screens-table/
+tests/screens-table-pages/
 desktop/native/capture/build/
