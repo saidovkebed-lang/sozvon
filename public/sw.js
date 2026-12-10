@@ -66,6 +66,8 @@ const SHELL = [
   '/css/remote-play.css', '/js/ui/remote-play.js', '/js/voice/remote-play.js', '/js/voice/rp-proto.js', // «Remote Play»
   '/css/table.css', '/js/table/store.js', '/js/table/rules.js', '/js/table/common.js', '/js/table/view.js', // «Стол»
   '/js/table/game.js', '/js/table/map.js', '/js/table/initiative.js', '/js/table/dice.js',
+  '/css/table-pages.css', '/js/table/page-kit.js', '/js/table/classes.js', '/js/table/heroes.js', '/js/table/wizard.js', // «Стол»: вкладки
+  '/js/table/campaign.js', '/js/table/master.js',
   '/js/audio/engine.js',
   '/js/audio/mic-chain.js',
   '/js/audio/rnnoise.js',
