@@ -5,7 +5,7 @@ import { toastError } from '../ui/toasts.js';
 import { userName, heroById, myHeroes, isMaster, plural } from './common.js';
 
 const DICE = [4, 6, 8, 10, 12, 20, 100];
-const MODES = [['', 'Обычно'], ['adv', 'Преимущество'], ['dis', 'Помеха']];
+const MODES = [['', 'Обычный'], ['adv', 'Преимущество'], ['dis', 'Помеха']];
 const LOG_MAX = 30;
 const MODE_TEXT = { adv: 'с преимуществом', dis: 'с помехой' };
 
