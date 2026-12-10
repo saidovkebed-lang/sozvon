@@ -3,7 +3,7 @@
 // свои — сверху. Нет своего героя — сразу мастер создания (wizard.js).
 import { h, icon } from '../util.js';
 import {
-  STATS, STAT_SHORT, SKILLS, SKILL_BY_KEY, CONDITIONS, CONDITION_BY_KEY, mod, fmtMod, heroProf, saveBonus, initBonus,
+  STATS, STAT_SHORT, SKILLS, CONDITIONS, CONDITION_BY_KEY, mod, fmtMod, heroProf, skillBonus, saveBonus, initBonus,
 } from './rules.js';
 import { CLASSES, RACES, HERO_COLORS } from './classes.js';
 import { onRoll } from './store.js';
@@ -18,15 +18,8 @@ import { confirmDialog } from '../ui/modals.js';
 const MODES = [[null, 'Обычный'], ['adv', 'Преимущество'], ['dis', 'Помеха']];
 const MAX_OWN = 3;
 
-/** Навык с учётом «эксперта»: мод + мастерство (×2 у эксперта) */
-function skillTotal(hero, key) {
-  const s = SKILL_BY_KEY[key];
-  if (!s) return 0;
-  const p = heroProf(hero);
-  const exp = (hero.expertise || []).includes(key);
-  const has = exp || (hero.skills || []).includes(key);
-  return mod(hero.stats?.[s.stat]) + (has ? p : 0) + (exp ? p : 0);
-}
+/** Навык с учётом эксперта (×2 мастерства) — общий расчёт из rules.js */
+const skillTotal = skillBonus;
 
 /** «Эльф · плут 4 уровня · игрок Аня» */
 function heroLine(hero, { player = true } = {}) {
