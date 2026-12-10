@@ -90,6 +90,13 @@ on('table:state', (d) => {
   if (t && t.refs > 0) setState(d.channelId, d.state);
 });
 
+// стол закрыт (пометку сняли) или пропал доступ: состояния больше нет
+on('table:closed', (d) => {
+  if (!d || typeof d.channelId !== 'string') return;
+  const t = tables.get(d.channelId);
+  if (t && t.refs > 0) setState(d.channelId, null);
+});
+
 on('table:roll', (d) => {
   if (!d || typeof d.channelId !== 'string' || !d.roll) return;
   const t = tables.get(d.channelId);
