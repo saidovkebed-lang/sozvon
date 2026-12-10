@@ -98,18 +98,11 @@ test.describe('v5', () => {
     await startScreenShare(pa, '720p30');
     await watchScreen(pb);
     await expect.poll(() => pb.locator('.tile--screen video').evaluate((v) => v.videoWidth), { timeout: 20000 }).toBeGreaterThan(0);
-    const codec = await pa.evaluate(async () => {
-      const p = [...window.__sozvon.rtc.peers.values()][0];
-      const stats = await p.pc.getStats();
-      let mime = null;
-      stats.forEach((r) => {
-        if (r.type === 'outbound-rtp' && r.kind === 'video' && r.codecId) {
-          const c = stats.get(r.codecId);
-          if (c) mime = c.mimeType;
-        }
-      });
-      return mime;
-    });
+    // Демонстрация идёт через SFU (server/sfu.js), а не через прямое соединение с участником — кодек берём оттуда.
+    // Он согласуется чуть позже начала трансляции, поэтому ждём, а не читаем сразу.
+    const sfuCodec = () => pa.evaluate(async () => (await window.__sozvon.rtc.sfu.debug())?.codec ?? null);
+    await expect.poll(sfuCodec, { timeout: 15000, message: 'кодек трансляции согласован' }).toBeTruthy();
+    const codec = await sfuCodec();
     test.info().annotations.push({ type: 'codec', description: `H.264 в браузере: ${hasH264}; кодек трансляции: ${codec}` });
     if (hasH264) expect(codec).toMatch(/h264/i);
   });
