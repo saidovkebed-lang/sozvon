@@ -40,7 +40,12 @@ export function select(options, value, props = {}) {
   return el;
 }
 
-export const num = (v, def = 0) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : def; };
+// пустое поле — значение по умолчанию (Number('') === 0, а не «нет числа»)
+export const num = (v, def = 0) => {
+  if (v == null || (typeof v === 'string' && !v.trim())) return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.trunc(n) : def;
+};
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
@@ -167,9 +172,13 @@ const IMG_MAX = 10 * 1024 * 1024;
 /** Загрузить картинку на сервер → '/media/uploads/…' */
 export async function uploadImage(file) {
   if (!file) return null;
-  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Нужна картинка: PNG, JPEG, WebP или GIF');
+  const m = /^image\/(png|jpeg|webp|gif)$/.exec(file.type);
+  if (!m) throw new Error('Нужна картинка: PNG, JPEG, WebP или GIF');
   if (file.size > IMG_MAX) throw new Error('Картинка больше 10 МБ');
-  const att = await api.uploadAttachment(file);
+  // сервер хранит файл с расширением из имени, а стол принимает только .png/.jpg/.webp/.gif —
+  // имя берём по типу картинки (у «map.jfif» или файла без расширения иначе не будет нужного)
+  const named = new File([file], `image.${m[1] === 'jpeg' ? 'jpg' : m[1]}`, { type: file.type });
+  const att = await api.uploadAttachment(named);
   if (!att?.url) throw new Error('Не удалось загрузить картинку');
   return att.url;
 }

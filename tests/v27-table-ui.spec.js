@@ -430,5 +430,33 @@ test.describe('v27: Стол — каркас и вкладка «Игра»', (
     }
     await pb.locator('#tmap').dispatchEvent('pointerup', { pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: to.x, clientY: to.y });
     await expect(pa.locator(`#tmap .ttoken[data-ref="${ref}"]`)).toHaveAttribute('data-x', '7');
+    // без значка боя вкладки не должны сжимать название: лента — отдельной строкой под ним
+    await ok(pa, 'table:combat:end', { channelId });
+    await expect(pb.locator('#table-combat')).toBeHidden();
+    const head = await pb.evaluate(() => {
+      const n = document.querySelector('#table-name').getBoundingClientRect();
+      const t = document.querySelector('.tview__nav').getBoundingClientRect();
+      return { nameW: n.width, nameBottom: n.bottom, navTop: t.top };
+    });
+    expect(head.navTop, JSON.stringify(head)).toBeGreaterThanOrEqual(head.nameBottom - 1);
+    expect(head.nameW, JSON.stringify(head)).toBeGreaterThan(200);
+  });
+  test('мастер ушёл с сервера: владелец берёт роль кнопкой «Стать мастером»', async ({ makePage }) => {
+    const { pa, pb, ub, channelId } = await setup(makePage);
+    const me = ub.user?.id || ub.id;
+    // A (владелец) отдаёт роль B — пока B на сервере, кнопки нет
+    await ok(pa, 'table:master:set', { channelId, userId: me });
+    await expect(pa.locator('#table-sub')).toContainText('Мастер:');
+    await expect(pa.locator('#table-take-master')).toBeHidden();
+    await expect(pa.locator('#table-tab-master')).toBeHidden();
+    // B уходит с сервера — у A «Мастера нет» и кнопка «Стать мастером»
+    const { serverId } = await rawTable(pa, channelId);
+    await ok(pb, 'server:leave', { serverId });
+    await expect(pa.locator('#table-sub')).toContainText('Мастера нет');
+    await pa.locator('#table-take-master').click();
+    await expect(pa.locator('#table-tab-master')).toBeVisible();
+    await expect(pa.locator('#table-take-master')).toBeHidden();
+    await expect(pa.locator('#table-sub')).toContainText('Мастер:');
+    expect((await rawTable(pa, channelId)).me.isMaster).toBe(true);
   });
 });

@@ -3,8 +3,8 @@
 // Рисуем DOM: позиции и размеры — через CSS-переменные (--cell, --x, --y), туман — canvas cols×rows,
 // растянутый без сглаживания (одна точка = одна клетка), поэтому масштаб не требует перерисовки.
 import { h, icon, safeMediaUrl } from '../util.js';
-import { api } from '../api.js';
 import { toast, toastError } from '../ui/toasts.js';
+import { uploadImage } from './page-kit.js';
 import {
   resolveRef, canMoveRef, isMaster, heroRef, enemyRef, currentTurnRef, tokenFace, userName, isMine,
 } from './common.js';
@@ -52,7 +52,7 @@ export function createMap(ctx) {
   const inCols = h('input', { class: 'input', type: 'number', id: 'tmap-cols', min: '5', max: '60', step: '1' });
   const inRows = h('input', { class: 'input', type: 'number', id: 'tmap-rows', min: '5', max: '40', step: '1' });
   const inFeet = h('input', { class: 'input', type: 'number', id: 'tmap-feet', min: '1', max: '100', step: '1' });
-  const bgFile = h('input', { type: 'file', accept: 'image/*', hidden: true, id: 'tmap-bg-file' });
+  const bgFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, id: 'tmap-bg-file' });
   const bgBtn = h('button', { type: 'button', class: 'btn btn--sm', id: 'tmap-bg' }, icon('i-image', 'icon--sm'), 'Загрузить фон');
   const bgDel = h('button', { type: 'button', class: 'btn btn--sm btn--ghost', id: 'tmap-bg-del' }, 'Убрать фон');
   const settings = h('form', { class: 'tmap__settings', id: 'tmap-settings', hidden: true, autocomplete: 'off' },
@@ -506,11 +506,10 @@ export function createMap(ctx) {
     const file = bgFile.files?.[0];
     bgFile.value = '';
     if (!file) return;
-    if (!/^image\//.test(file.type)) { toast('Нужна картинка (PNG, JPG, WebP)'); return; }
     bgBtn.disabled = true;
     try {
-      const att = await api.uploadAttachment(file);
-      await ctx.cmd('table:map:set', { bg: att.url });
+      const url = await uploadImage(file); // проверка типа и правильное расширение — там
+      await ctx.cmd('table:map:set', { bg: url });
     } catch (ex) { toastError(ex); } finally { bgBtn.disabled = false; }
   });
   bgDel.addEventListener('click', async () => {
@@ -562,7 +561,13 @@ export function createMap(ctx) {
     cols = nc; rows = nr;
     feet = Number(mp.feetPerCell) || 5;
     fog = Array.isArray(mp.fog) ? mp.fog : [];
-    pendingFog = null;
+    // нарисованный туман держим, пока сервер его не подтвердит: состояние от чужого действия посреди мазка
+    // не должно «откатывать» уже закрашенные клетки
+    if (pendingFog && resized) pendingFog = null;
+    if (pendingFog) {
+      for (const [i, val] of pendingFog) if ((fog[i] === 1 ? 1 : 0) === val) pendingFog.delete(i);
+      if (!pendingFog.size) pendingFog = null;
+    }
     // подтверждённые ходы больше не держим
     for (const [ref, pos] of pendingPos) {
       const cur = resolveRef(st, ref).item?.pos || null;

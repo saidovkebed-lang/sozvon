@@ -2,6 +2,7 @@
 // бросает кубики на сервере (table:roll); хиты, состояния, редактирование (table:hero:*). Список героев группы,
 // свои — сверху. Нет своего героя — сразу мастер создания (wizard.js).
 import { h, icon } from '../util.js';
+import { can } from '../perms.js';
 import {
   STATS, STAT_SHORT, SKILLS, CONDITIONS, CONDITION_BY_KEY, mod, fmtMod, heroProf, skillBonus, saveBonus, initBonus,
 } from './rules.js';
@@ -65,7 +66,7 @@ export function mount(container, ctx) {
   const isMaster = () => !!me().isMaster;
   const mine = () => heroes().filter((x) => x.ownerId === myId());
   const canEdit = (hero) => !!hero && (hero.ownerId === myId() || isMaster());
-  const canCreate = () => isMaster() || mine().length < MAX_OWN;
+  const canCreate = () => mine().length < MAX_OWN; // и у мастера: сервер считает созданных им героев его собственными
   const findHero = (id) => heroes().find((x) => x.id === id) || (v.pending?.id === id ? v.pending : null);
   const current = () => (v.heroId ? findHero(v.heroId) : null);
 
@@ -361,6 +362,7 @@ export function mount(container, ctx) {
   /* ---------- правка ---------- */
   function startEdit(hero) {
     v.draft = JSON.parse(JSON.stringify(hero));
+    v.draftBase = { hp: hero.hp, tempHp: hero.tempHp ?? 0, prof: hero.prof }; // что было при открытии формы
     v.draft.attacks = (v.draft.attacks || []).map((a) => ({ ...a, _k: a.id || localId() }));
     v.draftDirty = false;
     v.mode = 'edit';
@@ -400,7 +402,7 @@ export function mount(container, ctx) {
     })));
 
     const owner = isMaster() && server ? select(
-      (server.members || []).filter((m) => !m.isBot).map((m) => [m.id, m.displayName || m.username]), d.ownerId,
+      (server.members || []).filter((m) => !m.isBot && can(server, 'VIEW_CHANNEL', ctx.channelId, m.id)).map((m) => [m.id, m.displayName || m.username]), d.ownerId,
       { onchange: (e) => { d.ownerId = e.target.value; dirty(); } }) : null;
 
     const statsBox = h('div', { class: 'tp-edit__stats' }, STATS.map((s) => field(s.short, input({
@@ -509,8 +511,8 @@ export function mount(container, ctx) {
     const hero = {
       id: d.id, name, cls: String(d.cls || '').trim(), race: String(d.race || '').trim(),
       level: n(d.level, 1, 20, 1), color: d.color, portrait: d.portrait || null,
-      hpMax, hp: n(d.hp, 0, hpMax, hpMax), tempHp: n(d.tempHp, 0, 999, 0),
-      ac: n(d.ac, 0, 40, 10), speed: n(d.speed, 0, 200, 30), prof: n(d.prof, 0, 10, 2),
+      hpMax,
+      ac: n(d.ac, 0, 40, 10), speed: n(d.speed, 0, 200, 30),
       stats: Object.fromEntries(STATS.map((s) => [s.key, n(d.stats?.[s.key], 1, 30, 10)])),
       saves: d.saves || [], skills: d.skills || [], expertise: d.expertise || [],
       attacks: d.attacks.filter((a) => String(a.name || '').trim()).map((a) => {
@@ -520,6 +522,13 @@ export function mount(container, ctx) {
       }),
       features: d.features || '', inventory: d.inventory || '', notes: d.notes || '',
     };
+    // Хиты и мастерство шлём, только если их правили в форме: пока форма открыта, мастер мог нанести урон
+    // (сохранение старых хитов отменило бы его), а без prof сервер сам пересчитает мастерство при смене уровня.
+    const base = v.draftBase || {};
+    const hp = n(d.hp, 0, hpMax, hpMax), tempHp = n(d.tempHp, 0, 999, 0), prof = n(d.prof, 0, 10, 2);
+    if (hp !== base.hp) hero.hp = hp;
+    if (tempHp !== base.tempHp) hero.tempHp = tempHp;
+    if (prof !== base.prof) hero.prof = prof;
     if (isMaster() && d.ownerId) hero.ownerId = d.ownerId;
     const btn = form.querySelector('[data-edit-save]');
     btn.disabled = true;

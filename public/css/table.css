@@ -542,7 +542,9 @@ button.tparty:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .tview__title { flex-basis: 0; }
   .tview__nav {
     order: 3;
-    flex: 1 1 100%;
+    /* отрицательные поля ниже уменьшают внешний размер — без поправки лента влезала в строку названия */
+    flex: 1 0 calc(100% + 2 * var(--sp-3));
+    max-width: none;
     overflow-x: auto;
     scrollbar-width: none;
     margin: 0 calc(var(--sp-3) * -1);
@@ -554,3 +556,4 @@ button.tparty:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .tview__pill { padding: 0 var(--sp-3); }
   .tview__pill .icon { display: none; }
 }
+.tview__take { align-self: flex-start; margin-top: var(--sp-1); }

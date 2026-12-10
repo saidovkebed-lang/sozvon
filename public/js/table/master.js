@@ -102,9 +102,15 @@ export function mount(container, ctx) {
   /* ---------- план ---------- */
   const planBox = h('div');
   function savePlan(plan) {
+    const prev = M().plan;
     v.state = { ...v.state, master: { ...M(), plan } };
     renderPlan();
-    cmd('table:master:plan', { plan: plan.map(({ id, text, done }) => ({ id, text, done: !!done })) }).then((r) => { if (!r) renderPlan(); });
+    cmd('table:master:plan', { plan: plan.map(({ id, text, done }) => ({ id, text, done: !!done })) }).then((r) => {
+      if (r) return;
+      // не сохранилось — вернуть, как было на сервере (если за это время не пришло свежее состояние)
+      if (M().plan === plan) v.state = { ...v.state, master: { ...M(), plan: prev } };
+      renderPlan();
+    });
   }
   function renderPlan() {
     const plan = Array.isArray(M().plan) ? M().plan : [];
@@ -248,7 +254,12 @@ export function mount(container, ctx) {
             return o;
           }),
         };
-        if (e) { enemy.id = e.id; enemy.hp = clamp(num(hp.value, max), 0, max); } else enemy.hp = max;
+        if (e) {
+          enemy.id = e.id;
+          // хиты — только если их правили: пока окно открыто, урон мог прийти кнопками «−/+»
+          const now = clamp(num(hp.value, max), 0, max);
+          if (now !== e.hp) enemy.hp = now;
+        } else enemy.hp = max;
         await ctx.cmd('table:enemy:save', { enemy });
         return true;
       },

@@ -61,8 +61,17 @@ function build() {
       dataset: { tab: t.id }, hidden: !!t.masterOnly,
     }, t.title)));
   el.combat = h('span', { class: 'tview__combat', id: 'table-combat', hidden: true });
+  // мастер ушёл с сервера — участник с правом «Управлять каналами» может взять роль себе, иначе стол без мастера
+  el.takeMaster = h('button', { type: 'button', class: 'btn btn--ghost btn--sm tview__take', id: 'table-take-master', hidden: true }, 'Стать мастером');
+  el.takeMaster.addEventListener('click', async () => {
+    if (!cur || !state.user) return;
+    el.takeMaster.disabled = true;
+    try { await tableCmd('table:master:set', { channelId: cur.channelId, userId: state.user.id }); toast('Теперь вы мастер этого стола', '', 3000); }
+    catch (e) { toast(e.message || 'Не получилось'); }
+    finally { el.takeMaster.disabled = false; }
+  });
   el.head = h('header', { class: 'tview__head' },
-    h('div', { class: 'tview__title' }, el.name, el.sub),
+    h('div', { class: 'tview__title' }, el.name, el.sub, el.takeMaster),
     h('nav', { class: 'tview__nav', 'aria-label': 'Разделы стола' }, el.tabs),
     el.combat);
   el.body = h('div', { class: 'tview__body', id: 'table-body' });
@@ -198,7 +207,16 @@ function applyState(st) {
   setStatus(null);
   paintHead();
   paintBar();
-  if (cur.tab === 'master' && !st.me?.isMaster) { showTab('game'); return; }
+  if (!st.me?.isMaster) {
+    // роль мастера ушла: мастерскую — разобрать (в ней осталось скрытое), вкладку — сменить; остальное обновить как обычно
+    const mp = cur.panes.get('master');
+    if (mp) {
+      try { mp.inst?.destroy(); } catch (e) { console.warn('[table] master', e); }
+      cur.panes.delete('master');
+      el.panes.master.replaceChildren();
+    }
+    if (cur.tab === 'master') showTab('game');
+  }
   for (const [id, p] of cur.panes) {
     if (p.inst) { try { p.inst.update(st); } catch (e) { console.warn('[table]', id, e); } }
   }
@@ -216,8 +234,12 @@ function paintHead() {
   const ch = getChannel(cur.channelId);
   el.name.textContent = st?.campaign?.title || ch?.name || 'Стол';
   const master = st?.masterId ? findUser(st.masterId) : null;
+  const srv = ch && getServer(ch.serverId);
+  const masterHere = !!st?.masterId && !!srv?.members?.some((m) => m.id === st.masterId);
   const parts = [];
-  if (master) parts.push(`Мастер: ${displayName(master)}`);
+  if (master && masterHere) parts.push(`Мастер: ${displayName(master)}`);
+  else if (st) parts.push('Мастера нет');
+  el.takeMaster.hidden = !(st?.me?.canManage && !st.me.isMaster && !masterHere);
   if (st?.campaign?.tagline) parts.push(st.campaign.tagline);
   el.sub.textContent = parts.join(' · ');
   const isM = !!st?.me?.isMaster;
