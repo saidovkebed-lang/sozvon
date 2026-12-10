@@ -9,7 +9,7 @@ let seq = 0;
 export const uid = (p = 'tp') => `${p}-${++seq}`;
 
 /** Локальный id записи (пункт плана и т. п.) */
-export const localId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+export const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** Поле формы: подпись + элемент (+ подсказка) */
 export function field(label, control, { hint, optional, cls = '' } = {}) {
