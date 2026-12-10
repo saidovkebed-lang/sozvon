@@ -59,9 +59,10 @@ export function createInitiative(ctx) {
       cells.push(btn('Бросить', 'btn--primary tinit__roll', (b) => run(b, 'table:combat:init', { ref: entry.key }), {
         'aria-label': `Бросить инициативу: ${name}`, title: 'Бросить инициативу (d20 + ЛОВ)',
       }));
-    } else if (isCur) {
-      cells.push(h('span', { class: 'tinit__now' }, 'ходит'));
-    } else if (badge) cells.push(badge);
+    } else {
+      if (isCur) cells.push(h('span', { class: 'tinit__now' }, 'ходит'));
+      if (badge) cells.push(badge);
+    }
     if (isMaster(st)) {
       cells.push(h('button', {
         type: 'button', class: 'icon-btn tinit__remove', 'aria-label': `Убрать из боя: ${name}`, title: 'Убрать из боя',

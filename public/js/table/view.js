@@ -127,7 +127,7 @@ function build() {
 function sync() {
   const ch = getChannel();
   const want = isTableChannel(ch) ? ch.id : null;
-  if (cur && cur.channelId !== want) leave();
+  if (cur && (cur.channelId !== want || cur.closed)) leave(); // сервер закрыл стол (пометку сняли и вернули) — открыть заново
   if (want && !cur) enter(want);
   if (cur) { paintHead(); paintBar(); }
 }
@@ -187,7 +187,12 @@ function retryOpen() {
 /* ---------------------------------------------------------------- состояние -- */
 function applyState(st) {
   if (!cur) return;
-  if (!st) { setStatus('Стол недоступен'); return; }
+  if (!st) {
+    cur.closed = true;
+    for (const t of TABS) if (t.id !== 'video') el.panes[t.id].hidden = true;
+    setStatus('Стол сейчас недоступен');
+    return;
+  }
   cur.state = st;
   cur.error = null;
   setStatus(null);
