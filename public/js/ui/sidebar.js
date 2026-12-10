@@ -12,8 +12,18 @@ import { joinVoice, leaveVoice, toggleMute, toggleDeafen, toggleScreen, toggleCa
 import { prefs } from '../prefs.js';
 import { moreButton, volumeBadge } from './context-menu.js';
 import { renderDmSidebar } from './dms.js';
+import { getTable } from '../table/store.js';
 
-export function voiceUserEl(m) {
+/** Подпись у участника стола: «мастер» или имя его героя (если стол открыт и состояние известно) */
+function tableRole(channelId, userId) {
+  const st = channelId ? getTable(channelId) : null;
+  if (!st || !userId) return null;
+  if (st.masterId === userId) return h('span', { class: 'voice-user__role is-master' }, 'мастер');
+  const hero = (st.heroes || []).find((x) => x.ownerId === userId);
+  return hero ? h('span', { class: 'voice-user__role' }, hero.name) : null;
+}
+
+export function voiceUserEl(m, tableId = null) {
   const badges = h('div', { class: 'voice-user__badges' });
   if (m.isBot) badges.append(h('span', { class: 'badge badge--bot' }, 'БОТ'));
   if (m.serverDeafen) badges.append(svgTitled(icon('i-headphones-off', 'icon--sm is-server'), 'Звук отключён модератором'));
@@ -31,7 +41,7 @@ export function voiceUserEl(m) {
     class: 'voice-user' + (state.speaking.has(m.socketId) ? ' is-speaking' : '') + (m.isBot ? ' voice-user--bot' : '') + (self ? ' voice-user--self' : ''),
     dataset: { socketId: m.socketId, userId: m.userId },
     tabindex: '-1',
-  }, avatar(u, 'sm'), h('span', { class: 'voice-user__name', style: color ? { color } : null }, displayName(u)), badges);
+  }, avatar(u, 'sm'), h('span', { class: 'voice-user__name', style: color ? { color } : null }, displayName(u), tableRole(tableId, m.userId)), badges);
   if (!self) el.append(moreButton(displayName(u)));
   return el;
 }
@@ -49,13 +59,14 @@ function svgTitled(svg, text) {
 function channelEl(ch, owner) {
   const active = ch.id === state.currentChannelId;
   const inVoice = state.myVoice?.channelId === ch.id;
+  const isTable = ch.type === 'voice' && ch.table === true;
   const a = h('a', {
-    class: 'channel' + (active ? ' is-active' : '') + (inVoice ? ' is-connected' : ''),
+    class: 'channel' + (active ? ' is-active' : '') + (inVoice ? ' is-connected' : '') + (isTable ? ' channel--table' : ''),
     href: '#',
-    dataset: { channelId: ch.id, type: ch.type },
+    dataset: { channelId: ch.id, type: ch.type, table: isTable ? '1' : null },
     'aria-current': active ? 'page' : null,
-    title: ch.name,
-  }, icon(isPrivateChannel(getServer(ch.serverId), ch.id) ? (ch.type === 'voice' ? 'i-volume-lock' : 'i-hash-lock') : (ch.type === 'voice' ? 'i-volume' : 'i-hash')),
+    title: isTable ? `${ch.name} — стол для ролевых игр` : ch.name,
+  }, icon(isTable ? 'i-d20' : isPrivateChannel(getServer(ch.serverId), ch.id) ? (ch.type === 'voice' ? 'i-volume-lock' : 'i-hash-lock') : (ch.type === 'voice' ? 'i-volume' : 'i-hash')),
   h('span', { class: 'channel__name' }, ch.name));
   if (owner) {
     a.append(h('button', {
@@ -81,34 +92,39 @@ function renderChannels() {
   const server = getServer();
   if (!server) { renderDmSidebar(box); return; }
   const owner = can(server, 'MANAGE_CHANNELS');
+  const isTable = (c) => c.type === 'voice' && c.table === true;
   const groups = [
-    { type: 'text', title: 'Текстовые каналы' },
-    { type: 'voice', title: 'Голосовые каналы' },
+    { type: 'text', title: 'Текстовые каналы', label: 'Создать текстовый канал', match: (c) => c.type === 'text' },
+    { type: 'voice', title: 'Голосовые каналы', label: 'Создать голосовой канал', match: (c) => c.type === 'voice' && !isTable(c) },
+    { type: 'table', title: 'Столы', label: 'Создать стол для ролевых игр', match: isTable },
   ];
   const chans = sortedChannels(server);
   box.replaceChildren(...groups.map((g) => {
+    const list = chans.filter(g.match);
+    // «Столы» — только если они есть (или можно создать)
+    if (g.type === 'table' && !list.length && !owner) return null;
     const header = h('div', { class: 'channel-group__header' }, h('span', null, g.title));
     if (owner) {
       header.append(h('button', {
         type: 'button',
         class: 'icon-btn',
         dataset: { addChannel: g.type },
-        'aria-label': g.type === 'text' ? 'Создать текстовый канал' : 'Создать голосовой канал',
-        title: 'Создать канал',
+        'aria-label': g.label,
+        title: g.type === 'table' ? 'Создать стол' : 'Создать канал',
       }, icon('i-plus', 'icon--sm')));
     }
     const items = [];
-    for (const ch of chans.filter((c) => c.type === g.type)) {
+    for (const ch of list) {
       items.push(channelEl(ch, owner));
       if (ch.type === 'voice') {
         const members = state.voice[ch.id] || [];
-        items.push(h('div', { class: 'voice-users', dataset: { channelId: ch.id } }, members.map(voiceUserEl)));
+        items.push(h('div', { class: 'voice-users', dataset: { channelId: ch.id } }, members.map((m) => voiceUserEl(m, isTable(ch) ? ch.id : null))));
         const watching = state.watch?.[ch.id]?.video; // «Смотреть вместе» (ui/watch.js)
         if (watching) items.push(h('div', { class: 'channel-watch', dataset: { channelId: ch.id }, title: watching.title }, icon('i-monitor', 'icon--sm'), h('span', null, `Сейчас смотрим: ${watching.title}`)));
       }
     }
     return h('div', { class: 'channel-group', dataset: { group: g.type } }, header, items);
-  }));
+  }).filter(Boolean));
 }
 
 function renderHeader() {
@@ -238,7 +254,7 @@ async function copyInvite() {
 }
 
 export function initSidebar() {
-  subscribe(['servers', 'nav', 'voice', 'profile', 'dms', 'presence', 'watch'], renderChannels);
+  subscribe(['servers', 'nav', 'voice', 'profile', 'dms', 'presence', 'watch', 'table'], renderChannels);
   subscribe(['servers', 'nav'], renderHeader);
   subscribe(['me', 'voice', 'servers', 'presence', 'profile'], renderUserPanel);
   subscribe('speaking', updateSpeaking);
@@ -281,10 +297,12 @@ export function initSidebar() {
     const dlg = $('#modal-channel');
     const server = getServer();
     const name = $('#channel-name-input').value.trim();
-    const type = e.target.querySelector('input[name=type]:checked')?.value || 'text';
+    const kind = e.target.querySelector('input[name=type]:checked')?.value || 'text';
     if (!name) { setModalError(dlg, 'Введите название'); return; }
+    // «Стол для ролевых игр» — голосовой канал с пометкой table
+    const type = kind === 'table' ? 'voice' : kind;
     try {
-      const { channel } = await emitAck('channel:create', { serverId: server.id, name, type });
+      const { channel } = await emitAck('channel:create', { serverId: server.id, name, type, ...(kind === 'table' ? { table: true } : {}) });
       if (channel && !server.channels.some((c) => c.id === channel.id)) server.channels.push(channel);
       closeModal(dlg);
       notify('servers');

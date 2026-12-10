@@ -8,7 +8,7 @@
 // с кнопкой «Подключиться» (если у события есть голосовой канал).
 // При изменении списка/логики — поднять VERSION: старые кэши удалятся при activate.
 
-const VERSION = 'v4-astra-2.4.0'; // 2.4.0: Remote Play (гость управляет игрой стримера); 2.3.0: реакции, события, качество трансляции
+const VERSION = 'v4-astra-2.5.0'; // 2.5.0: «Стол» для D&D (кубики, карта, бой); 2.4.0: Remote Play (гость управляет игрой стримера); 2.3.0: реакции, события, качество трансляции
 const CACHE = `sozvon-shell-${VERSION}`;
 
 const SHELL = [
@@ -64,6 +64,8 @@ const SHELL = [
   '/js/voice/rtc.js',
   '/js/voice/voice.js',
   '/css/remote-play.css', '/js/ui/remote-play.js', '/js/voice/remote-play.js', '/js/voice/rp-proto.js', // «Remote Play»
+  '/css/table.css', '/js/table/store.js', '/js/table/rules.js', '/js/table/common.js', '/js/table/view.js', // «Стол»
+  '/js/table/game.js', '/js/table/map.js', '/js/table/initiative.js', '/js/table/dice.js',
   '/js/audio/engine.js',
   '/js/audio/mic-chain.js',
   '/js/audio/rnnoise.js',
