@@ -85,7 +85,7 @@ export function createMap(ctx) {
   const zoom = h('div', { class: 'tmap__zoom' },
     h('button', { type: 'button', class: 'icon-btn', id: 'tmap-zoom-in', 'aria-label': 'Приблизить', title: 'Приблизить', onclick: () => zoomBy(1.25) }, icon('i-plus')),
     h('button', { type: 'button', class: 'icon-btn', id: 'tmap-zoom-out', 'aria-label': 'Отдалить', title: 'Отдалить', onclick: () => zoomBy(0.8) }, h('span', { class: 'tmap__minus', 'aria-hidden': 'true' }, '−')),
-    h('button', { type: 'button', class: 'icon-btn', id: 'tmap-zoom-fit', 'aria-label': 'Вся карта', title: 'Показать всю карту', onclick: () => { userMoved = false; fit(); } }, icon('i-reset', 'icon--sm')));
+    h('button', { type: 'button', class: 'icon-btn', id: 'tmap-zoom-fit', 'aria-label': 'Вся карта', title: 'Показать всю карту', onclick: () => { userMoved = false; fit(true); } }, icon('i-reset', 'icon--sm')));
   const viewport = h('div', {
     class: 'tmap', id: 'tmap', role: 'application', 'aria-roledescription': 'карта', 'aria-label': 'Карта боя. Фишку можно перетащить или двигать стрелками, когда она в фокусе.',
   }, board, empty, zoom);
@@ -109,12 +109,23 @@ export function createMap(ctx) {
     board.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
     viewport.classList.toggle('is-small', cell < 26);
   }
-  function fit() {
+  /** Куда смотреть, если карта не влезает целиком: свой герой на карте, иначе тот, чей ход */
+  function focusPos() {
+    const mine = (st?.heroes || []).find((x) => isMine(x) && x.pos);
+    if (mine) return mine.pos;
+    const cur = currentTurnRef(st);
+    return (cur && resolveRef(st, cur).item?.pos) || null;
+  }
+  function fit(whole = false) {
     const vw = viewport.clientWidth; const vh = viewport.clientHeight;
     if (!vw || !vh) return;
-    cell = Math.max(MIN_CELL, Math.min(MAX_CELL, Math.floor(Math.min((vw - 8) / cols, (vh - 8) / rows))));
-    panX = (vw - boardW()) / 2;
-    panY = (vh - boardH()) / 2;
+    let c = Math.floor(Math.min((vw - 8) / cols, (vh - 8) / rows));
+    // узкое окно (телефон): карта целиком вышла бы мелкой — заполняем по высоте, остальное — прокруткой пальцем
+    if (vw < 560 && !whole) c = Math.max(c, Math.min(34, Math.floor((vh - 8) / rows)));
+    cell = Math.max(MIN_CELL, Math.min(MAX_CELL, c));
+    const f = boardW() > vw || boardH() > vh ? focusPos() : null;
+    panX = f && boardW() > vw ? vw / 2 - (f.x + 0.5) * cell : (vw - boardW()) / 2;
+    panY = f && boardH() > vh ? vh / 2 - (f.y + 0.5) * cell : (vh - boardH()) / 2;
     applyView();
   }
   function zoomAt(next, cx, cy) {
@@ -471,7 +482,7 @@ export function createMap(ctx) {
     fullBtn.querySelector('.tmap__tool-text').textContent = on ? 'Свернуть' : 'Во весь экран';
     fullBtn.title = on ? 'Выйти из полноэкранного режима' : 'Карта во весь экран';
     userMoved = false;
-    requestAnimationFrame(fit);
+    requestAnimationFrame(() => fit());
   };
   document.addEventListener('fullscreenchange', onFull);
 

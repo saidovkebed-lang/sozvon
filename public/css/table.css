@@ -95,6 +95,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
   grid-template-areas: "map side" "party side";
+  grid-template-rows: auto 1fr; /* плитки героев — сразу под картой, а не под высокой правой колонкой */
   align-items: start;
   gap: var(--sp-4);
   padding: var(--sp-4) var(--sp-5);
@@ -373,10 +374,10 @@ button.tmap__tool:hover { background: var(--bg-4); color: var(--text); }
 /* ---- Кубики ---- */
 .tdice__hidden { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-muted); cursor: pointer; }
 .tdice__hidden input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.tdice__grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.tdice__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(36px, 1fr)); gap: 6px; }
 .tdice__btn {
-  min-width: 44px; min-height: 44px;
-  padding: 0 var(--sp-2);
+  min-width: 0; min-height: 44px;
+  padding: 0 2px;
   border-radius: var(--r-md);
   border: 1px solid var(--border-strong);
   background: var(--bg-4);
@@ -391,9 +392,9 @@ button.tmap__tool:hover { background: var(--bg-4); color: var(--text); }
 .tdice.is-busy .tdice__btn { opacity: 0.7; }
 .tdice__modes { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--bg-2); }
 .tdice__mode {
-  flex: 1;
+  flex: 1 1 0; min-width: 0;
   min-height: 34px;
-  padding: 0 var(--sp-2);
+  padding: 0 6px;
   border-radius: var(--r-sm);
   color: var(--text-muted);
   font-size: var(--fs-sm);
@@ -521,6 +522,7 @@ button.tparty:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .tgame {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "map" "side" "party";
+    grid-template-rows: none;
     padding: var(--sp-3);
     gap: var(--sp-3);
   }
@@ -532,7 +534,6 @@ button.tparty:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .tmap__tool-text { display: none; }
   .tgame__party { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
   .tcard { padding: var(--sp-3); }
-  .tdice__btn { flex: 1 0 40px; min-width: 40px; }
   .tdice__form { flex-wrap: wrap; }
   .tdice__label { width: 100%; }
 }

@@ -5,7 +5,7 @@ import { toastError } from '../ui/toasts.js';
 import { userName, heroById, myHeroes, isMaster, plural } from './common.js';
 
 const DICE = [4, 6, 8, 10, 12, 20, 100];
-const MODES = [['', 'Обычный'], ['adv', 'С преимуществом'], ['dis', 'С помехой']];
+const MODES = [['', 'Обычно'], ['adv', 'Преимущество'], ['dis', 'Помеха']];
 const LOG_MAX = 30;
 const MODE_TEXT = { adv: 'с преимуществом', dis: 'с помехой' };
 
@@ -15,7 +15,7 @@ export function cleanExpr(text) {
 }
 const hasD20 = (expr) => /(^|[^0-9])(\d*)[dDкКдД]20(?!\d)/.test(expr);
 
-/** Кубики броска: [{sides, v, drop}] → элементы-«кости» */
+/** Кубики броска: [{sides, v, drop?, neg?}] → элементы-«кости» (neg — вычитается: 1d20−1d4) */
 function diceChips(roll, { big = false } = {}) {
   const single20 = (roll.dice || []).filter((d) => d.sides === 20 && !d.drop).length === 1;
   return (roll.dice || []).map((d) => {
@@ -23,8 +23,8 @@ function diceChips(roll, { big = false } = {}) {
     if (d.drop) cls += ' is-drop';
     else if (single20 && d.sides === 20 && d.v === 20) cls += ' is-crit';
     else if (single20 && d.sides === 20 && d.v === 1) cls += ' is-fail';
-    const label = `d${d.sides}: ${d.v}${d.drop ? ' (отброшен)' : ''}`;
-    return h(d.drop ? 's' : 'span', { class: cls, title: label, 'aria-label': label, dataset: { sides: String(d.sides) } }, String(d.v));
+    const label = `d${d.sides}: ${d.neg ? '−' : ''}${d.v}${d.drop ? ' (отброшен)' : ''}`;
+    return h(d.drop ? 's' : 'span', { class: cls, title: label, 'aria-label': label, dataset: { sides: String(d.sides) } }, `${d.neg ? '−' : ''}${d.v}`);
   });
 }
 
@@ -65,7 +65,7 @@ export function createDice(ctx) {
   }, `d${s}`));
   const modeBtns = MODES.map(([v, t]) => h('button', {
     type: 'button', class: 'tdice__mode' + (v === mode ? ' is-on' : ''), role: 'radio', 'aria-checked': String(v === mode),
-    dataset: { mode: v }, title: v ? `${t}: d20 бросается дважды, ${v === 'adv' ? 'берётся больший' : 'берётся меньший'}` : 'Обычный бросок',
+    dataset: { mode: v }, title: v ? `${t}: d20 бросается дважды, ${v === 'adv' ? 'берётся больший' : 'берётся меньший'}` : 'Обычный бросок d20',
   }, t));
   const modeBox = h('div', { class: 'tdice__modes', role: 'radiogroup', 'aria-label': 'Как бросать d20' }, modeBtns);
   const input = h('input', {

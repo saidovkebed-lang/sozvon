@@ -91,7 +91,9 @@ const has = (list, key) => Array.isArray(list) && list.includes(key);
 export function skillBonus(hero, key) {
   const s = SKILL_BY_KEY[key];
   if (!s) return 0;
-  return statOf(hero, s.stat) + (has(hero?.skills, key) ? heroProf(hero) : 0);
+  // экспертиза — двойное мастерство
+  const prof = has(hero?.expertise, key) ? 2 * heroProf(hero) : has(hero?.skills, key) ? heroProf(hero) : 0;
+  return statOf(hero, s.stat) + prof;
 }
 
 /** Спасбросок = мод характеристики + мастерство, если владеет */
