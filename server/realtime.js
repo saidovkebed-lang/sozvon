@@ -31,6 +31,7 @@ import { cleanEmoji, setReaction, publicReactions } from './reactions.js';
 import { Limiter } from './rate-limit.js';
 import { createScheduleEvents } from './schedule-events.js';
 import { createRemotePlay } from './remote-play.js';
+import { createTable } from './table.js';
 
 const serverRoom = (id) => `server:${id}`;
 const userRoom = (id) => `user:${id}`;
@@ -62,6 +63,14 @@ function cleanColor(v) {
   const c = typeof v === 'string' ? v.trim().toLowerCase() : '';
   if (!/^#[0-9a-f]{6}$/.test(c)) fail('Цвет роли — в формате #rrggbb');
   return c;
+}
+
+/** Пометка «стол» у channel:create/update: true — только у голосового канала */
+function cleanTableFlag(v, type) {
+  if (v === undefined || v === null) return false;
+  if (typeof v !== 'boolean') fail('Пометка «стол»: true или false');
+  if (v && type !== 'voice') fail('Столом может быть только голосовой канал');
+  return v;
 }
 
 /** Медиа сервера используется ещё где-то? (чтобы не удалить общий файл) */
@@ -102,6 +111,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
   });
   remotePlay = createRemotePlay(io, { voice }); // «Remote Play» (server/remote-play.js): гость управляет игрой стримера
   const watch = createWatch(io, { voice, emitToViewers, dataDir }); // «Смотреть вместе» (server/watch.js)
+  const tables = createTable(io); // «Стол» для D&D (server/table.js): голосовой канал с пометкой table
 
   function emitPresence(userId) {
     const rooms = userServers(userId).map((s) => serverRoom(s.id));
@@ -434,6 +444,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
     io.to(userRoom(userId)).emit('server:removed', reason ? { serverId: server.id, reason } : { serverId: server.id });
     io.in(userRoom(userId)).socketsLeave(serverRoom(server.id));
     emitServerUpdated(server);
+    tables.refreshServer(server.id);
   }
 
   /** Сервер изменился в части прав: всем — новая картина, голос — пересчитать. */
@@ -441,6 +452,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
     save();
     emitServerUpdated(server);
     enforceVoice(server);
+    tables.refreshServer(server.id); // столы: кто больше не видит канал — отписывается
   }
 
   // ---------- авторизация ----------
@@ -468,6 +480,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
     if (addOnlineSocket(user.id, socket.id) && user.status !== 'invisible') emitPresence(user.id);
     watch.attach(socket, user);
     schedule.attach(socket, user);
+    tables.attach(socket, user);
 
     // обёртка: ack обязателен, ошибки → {ok:false,error}
     const on = (event, handler) => socket.on(event, async (payload, ack) => {
@@ -558,6 +571,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
       for (const c of channels) {
         if (c.type === 'voice') voice.clearChannel(c.id);
         delete db.data.messages[c.id];
+        tables.dropChannel(c.id);
       }
       db.data.channels = db.data.channels.filter((c) => c.serverId !== server.id);
       db.data.servers = db.data.servers.filter((s) => s.id !== server.id);
@@ -615,9 +629,10 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
     });
 
     // ---------- каналы ----------
-    on('channel:create', ({ serverId, name, type }) => {
+    on('channel:create', ({ serverId, name, type, table }) => {
       const server = requirePerm(serverId, user, PERMS.MANAGE_CHANNELS);
       if (type !== 'text' && type !== 'voice') fail('Тип канала: text или voice');
+      const isTable = cleanTableFlag(table, type);
       const channels = serverChannels(server.id);
       if (channels.length >= 50) fail('Слишком много каналов на сервере (максимум 50)');
       const clean = cleanName(name, { max: 32, what: 'Название канала' });
@@ -625,7 +640,9 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
         id: newId(), serverId: server.id, name: clean, type,
         position: channels.reduce((m, c) => Math.max(m, c.position), -1) + 1,
       };
+      if (isTable) channel.table = true; // «Стол»: мастер — создатель
       db.data.channels.push(channel);
+      if (isTable) tables.ensureFor(channel, user.id);
       save();
       emitServerUpdated(server);
       return { channel: publicChannel(channel) };
@@ -639,6 +656,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
         fail('Нельзя удалить последний текстовый канал');
       }
       if (channel.type === 'voice') voice.clearChannel(channel.id);
+      tables.dropChannel(channel.id);
       delete db.data.messages[channel.id];
       delete server.channelOverwrites[channel.id];
       dropNotifications((n) => n.channelId === channel.id);
@@ -647,10 +665,11 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
       emitServerUpdated(server);
     });
 
-    on('channel:update', ({ channelId, name, overwrites }) => {
+    on('channel:update', ({ channelId, name, overwrites, table }) => {
       const channel = typeof channelId === 'string' ? findChannel(channelId) : null;
       if (!channel) fail('Канал не найден');
       const server = requirePerm(channel.serverId, user, PERMS.MANAGE_CHANNELS);
+      const isTable = table == null ? null : cleanTableFlag(table, channel.type);
       let clean = null, ows = null;
       if (name !== undefined) clean = cleanName(name, { max: 32, what: 'Название канала' });
       if (overwrites !== undefined) {
@@ -666,8 +685,11 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
         }
         if (!canGrant(server, user.id, granted)) fail('Нельзя разрешить права, которых нет у вас');
       }
-      if (clean === null && ows === null) fail('Нет изменений');
+      if (clean === null && ows === null && isTable === null) fail('Нет изменений');
       if (clean !== null) channel.name = clean;
+      // «Стол»: пометку можно поставить и снять; при снятии данные стола остаются (вернётся — всё на месте)
+      if (isTable === true && channel.table !== true) { channel.table = true; tables.ensureFor(channel, user.id); }
+      if (isTable === false && channel.table === true) { delete channel.table; tables.closeChannel(channel.id); }
       if (ows !== null) {
         if (Object.keys(ows).length) server.channelOverwrites[channel.id] = ows;
         else delete server.channelOverwrites[channel.id];
@@ -1222,7 +1244,7 @@ export function attachRealtime(io, { uploadsDir, dataDir = path.dirname(uploadsD
   }
 
   // Админ-панель экземпляра (server/admin/): действия над любым сервером/пользователем с рассылками
-  const adminOps = createAdminOps({ io, voice, removeMember, permsChanged, emitServerUpdated, emitToViewers, forgetNotifications, mediaInUse });
+  const adminOps = createAdminOps({ io, voice, tables, removeMember, permsChanged, emitServerUpdated, emitToViewers, forgetNotifications, mediaInUse });
 
   return {
     isBotOnline, emitUserUpdated, disconnectSessions, emitServerUpdated, emitMusicPlaylists, emitMusicSettings, watch, adminOps,

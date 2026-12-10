@@ -129,7 +129,9 @@ export function publicUser(u, { self = false } = {}) {
 }
 
 export function publicChannel(c) {
-  return { id: c.id, serverId: c.serverId, name: c.name, type: c.type, position: c.position };
+  const out = { id: c.id, serverId: c.serverId, name: c.name, type: c.type, position: c.position };
+  if (c.table === true && c.type === 'voice') out.table = true; // «Стол» (server/table.js) — только у столов
+  return out;
 }
 
 function publicBans(s) {
